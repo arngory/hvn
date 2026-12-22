@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="app.hvn.host.permission.MANAGE_VMS" />
+
+    <queries>
+        <package android:name="app.hvn.host" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_app"
+        android:label="@string/app_name"
+        android:theme="@android:style/Theme.DeviceDefault.DayNight"
+        tools:ignore="DataExtractionRules">
+
+        <activity
+            android:name="hvn.terminal.VmListActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="hvn.terminal.VmActivity"
+            android:exported="false"
+            android:parentActivityName="hvn.terminal.VmListActivity" />
+        <activity
+            android:name="hvn.terminal.EditActivity"
+            android:exported="false"
+            android:parentActivityName="hvn.terminal.VmListActivity" />
+        <!-- Консоль не пересоздаётся: иначе каждый поворот переподключал бы её и терял бы прокрутку. -->
+        <activity
+            android:name="hvn.terminal.ConsoleActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>
