@@ -3,6 +3,7 @@ package hvn.terminal
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
@@ -22,10 +23,10 @@ abstract class HostActivity : Activity(), HostClient.Listener {
 
     override fun onStart() {
         super.onStart()
-        if (checkSelfPermission(HostClient.PERMISSION) == PackageManager.PERMISSION_GRANTED) {
-            connect()
-        } else if (!installed()) {
+        if (!installed()) {
             onUnavailable(getString(R.string.no_host), null)
+        } else if (checkSelfPermission(HostClient.PERMISSION) == PackageManager.PERMISSION_GRANTED) {
+            connect()
         } else if (!asked) {
             asked = true
             requestPermissions(arrayOf(HostClient.PERMISSION), REQUEST_PERMISSION)
@@ -55,9 +56,12 @@ abstract class HostActivity : Activity(), HostClient.Listener {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     })
 
+    /**
+     * Служба — только та, что пришла с системой: там, где её нет, имя пакета свободно, и чужое приложение под этим именем
+     * получило бы образы дисков и ввод консоли. Подпись не сверяется: ключ у каждой сборки прошивки свой.
+     */
     private fun installed() = try {
-        packageManager.getPackageInfo(HOST, 0)
-        true
+        packageManager.getApplicationInfo(HOST, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0
     } catch (_: PackageManager.NameNotFoundException) {
         false
     }
