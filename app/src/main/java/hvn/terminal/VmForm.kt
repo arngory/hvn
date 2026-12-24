@@ -5,20 +5,43 @@ enum class Network(val mode: Int) { NONE(0), USER(1), PROXY(3) }
 
 enum class Source { EMPTY, INSTALLER, IMAGE }
 
-enum class Field { NAME, MEMORY, DISK, FILE, PROXY_HOST, PROXY_PORT, GUEST_USER, SSH_KEY, HOSTNAME }
+enum class Field { NAME, MEMORY, DISK, FILE, PROXY_HOST, PROXY_PORT, PORTS, GUEST_USER, SSH_KEY, HOSTNAME }
+
+/** Порт [guest] гостя виден приложениям телефона как 127.0.0.1:[phone]. */
+data class PortPair(val phone: Int, val guest: Int) {
+    override fun toString() = "$phone:$guest"
+
+    companion object {
+        private val PAIR = Regex("([0-9]{1,5}):([0-9]{1,5})")
+
+        /** Пары через пробел или запятую; null — написано что-то другое или служба такого не примет. */
+        fun parse(text: String): List<PortPair>? {
+            val pairs = text.split(' ', ',', '\n').filter { it.isNotEmpty() }.map {
+                val (phone, guest) = PAIR.matchEntire(it)?.destructured ?: return null
+                PortPair(phone.toInt(), guest.toInt())
+            }
+            val good = pairs.size <= 8 && pairs.all { it.phone in 1024..65535 && it.guest in 1..65535 } &&
+                pairs.distinctBy { it.phone }.size == pairs.size
+            return pairs.takeIf { good }
+        }
+    }
+}
 
 data class PickedFile(val name: String, val size: Long)
 
 /** Что можно сделать с ВМ; состояния — из hvn.api.VmInfo. */
 enum class Action {
-    START, STOP, PAUSE, RESUME, CONSOLE, PORT, EDIT, DELETE, CANCEL_IMPORT;
+    /** SHUT_DOWN просит гостя, POWER_OFF — выдёргивает шнур. */
+    START, SCREEN, CONSOLE, SHUT_DOWN, POWER_OFF, PAUSE, RESUME, FILES, USB, SNAPSHOTS, PORT, EDIT, DELETE, CANCEL_IMPORT, CANCEL_COPY;
 
     companion object {
         fun of(state: Int): Set<Action> = when (state) {
             0 -> setOf(CANCEL_IMPORT)
-            1, 6 -> setOf(START, EDIT, DELETE)
-            3 -> setOf(STOP, PAUSE, CONSOLE, PORT)
-            4 -> setOf(STOP, RESUME, CONSOLE)
+            1, 6 -> setOf(START, FILES, SNAPSHOTS, EDIT, DELETE)
+            3 -> setOf(SCREEN, CONSOLE, SHUT_DOWN, POWER_OFF, PAUSE, FILES, USB, PORT)
+            4 -> setOf(SCREEN, CONSOLE, POWER_OFF, RESUME, FILES)
+            7 -> setOf(DELETE)
+            8 -> setOf(FILES, CANCEL_COPY)
             else -> emptySet()
         }
     }
@@ -29,21 +52,31 @@ data class VmForm(
     val name: String = "",
     val memoryMib: String = "2048",
     val allCpus: Boolean = false,
+    val display: Boolean = true,
+    val speaker: Boolean = true,
+    val microphone: Boolean = false,
+    val sharedFolder: Boolean = true,
+    val usb: Boolean = false,
     val source: Source = Source.EMPTY,
     val file: PickedFile? = null,
+    /** У готовой ВМ — до скольких увеличить; пусто — оставить. */
     val diskGib: String = "16",
+    /** Диск готовой ВМ сейчас. */
+    val diskBytes: Long = 0,
     val network: Network = Network.NONE,
     val proxyHost: String = "",
     val proxyPort: String = "",
     /** У ВМ уже настроен прокси; адреса хост не сообщает. */
     val wasProxy: Boolean = false,
+    val ports: String = "",
     val guestUser: String = "",
     val sshKey: String = "",
     val hostname: String = "",
 ) {
     class Checked(
         val errors: Set<Field>, val name: String, val memoryMib: Int, val diskBytes: Long, val file: PickedFile?,
-        val proxyHost: String?, val proxyPort: Int, val guestUser: String?, val sshKey: String?, val hostname: String?,
+        val proxyHost: String?, val proxyPort: Int, val ports: List<PortPair>, val guestUser: String?, val sshKey: String?,
+        val hostname: String?,
     )
 
     /** Последнее слово за хостом: здесь — то, что можно показать у самого поля. */
@@ -64,19 +97,19 @@ data class VmForm(
         var user: String? = null
         var key: String? = null
         var host: String? = null
-        if (!editing) {
+        if (diskGib.isNotBlank() || !editing && source != Source.IMAGE) {
+            val gib = diskGib.trim().toLongOrNull() ?: 0
+            need(gib in 1..MAX_DISK_GIB, Field.DISK)
+            disk = gib.coerceIn(0, MAX_DISK_GIB) shl 30
+        }
+        if (editing) {
+            need(disk == 0L || disk >= diskBytes, Field.DISK)
+        } else {
             picked = file.takeIf { source != Source.EMPTY }
             need(source == Source.EMPTY || picked != null && picked.size > 0, Field.FILE)
-            if (source != Source.IMAGE || diskGib.isNotBlank()) {
-                val gib = diskGib.trim().toLongOrNull() ?: 0
-                need(gib in 1..MAX_DISK_GIB, Field.DISK)
-                disk = gib.coerceIn(0, MAX_DISK_GIB) shl 30
-                if (source == Source.IMAGE && Field.DISK !in bad) need(picked == null || disk >= picked.size, Field.DISK)
-            }
+            need(source != Source.IMAGE || disk == 0L || picked == null || disk >= picked.size, Field.DISK)
             user = text(guestUser, Field.GUEST_USER) { it.matches(USER) }
-            key = text(sshKey, Field.SSH_KEY) { k ->
-                k.length <= 8192 && k.none { it.isISOControl() } && (k.startsWith("ssh-") || k.startsWith("ecdsa-"))
-            }
+            key = text(sshKey, Field.SSH_KEY) { k -> k.length <= 8192 && k.none { it.isISOControl() } && k.matches(KEY) }
             host = text(hostname, Field.HOSTNAME) { it.matches(HOSTNAME) }
         }
 
@@ -88,7 +121,10 @@ data class VmForm(
             need(proxy.matches(PROXY), Field.PROXY_HOST)
             need(port in 1..65535, Field.PROXY_PORT)
         }
-        return Checked(bad, name, memory, disk, picked, proxy, port, user, key, host)
+        // Без сети поля не видно, и вести портам некуда.
+        val pairs = if (network == Network.NONE) emptyList() else PortPair.parse(ports)
+        need(pairs != null, Field.PORTS)
+        return Checked(bad, name, memory, disk, picked, proxy, port, pairs.orEmpty(), user, key, host)
     }
 
     companion object {
@@ -100,10 +136,21 @@ data class VmForm(
             else -> text.ifBlank { SUGGESTED_DISK }
         }
 
+        private const val SUGGESTED_USER = "user"
+
+        /** Имя в поле после смены источника: в готовый образ без имени не войти, а остальным оно не нужно. */
+        fun userFor(source: Source, text: String): String = when {
+            source == Source.IMAGE -> text.ifBlank { SUGGESTED_USER }
+            else -> if (text.trim() == SUGGESTED_USER) "" else text
+        }
+
         private const val MIN_MEMORY_MIB = 256
         private const val MAX_DISK_GIB = 256L
         private val PROXY = Regex("[A-Za-z0-9._-]{1,253}")
         private val USER = Regex("[a-z_][a-z0-9_-]{0,31}")
         private val HOSTNAME = Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+
+        /** sk- — ключ, который хранит аппаратный токен. */
+        private val KEY = Regex("(sk-)?(ssh|ecdsa)-.*")
     }
 }

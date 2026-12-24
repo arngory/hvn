@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/fullscreen" android:title="@string/fullscreen" android:showAsAction="ifRoom|withText" />
+    <item android:id="@+id/touchpad" android:title="@string/touchpad" android:checkable="true" android:showAsAction="never" />
+    <item android:id="@+id/fit" android:title="@string/fit" android:checkable="true" android:showAsAction="never" />
+    <item android:id="@+id/capture" android:title="@string/capture" android:showAsAction="never" />
+    <item android:id="@+id/picture_in_picture" android:title="@string/picture_in_picture" android:showAsAction="never" />
+    <item android:id="@+id/open_console" android:title="@string/console" android:showAsAction="never" />
+</menu>

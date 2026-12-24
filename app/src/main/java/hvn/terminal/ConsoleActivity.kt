@@ -3,17 +3,14 @@ package hvn.terminal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Bundle
-import android.os.ParcelFileDescriptor
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
-import android.view.ViewGroup
-import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
-import android.widget.ToggleButton
 import app.hvn.terminal.R
 import hvn.api.IVmHost
+import hvn.api.VmConsole
 import hvn.api.VmInfo
 
 /** Консоль ВМ или, с [EXTRA_PORT], поток к порту гостя. */
@@ -42,41 +39,21 @@ class ConsoleActivity : HostActivity() {
             attach.retry()
             update()
         }
-        buttons(findViewById(R.id.keys))
+        buttons(KeyBar(findViewById(R.id.keys)))
         view.requestFocus()
     }
 
-    private fun buttons(box: ViewGroup) {
-        fun <T : Button> add(button: T, text: String): T {
-            button.text = text
-            button.isFocusable = false                              // фокус и клавиатура остаются у консоли
-            box.addView(button)
-            return button
-        }
-        fun toggle(text: String, set: (Boolean) -> Unit) = add(ToggleButton(this, null, android.R.attr.buttonBarButtonStyle), text).apply {
-            textOn = text
-            textOff = text
-            setOnCheckedChangeListener { b, on ->
-                b.isActivated = on
-                b.alpha = if (on) 1f else 0.6f
-                set(on)
-            }
-            alpha = 0.6f
-        }
-        fun plain(text: String, action: () -> Unit) =
-            add(Button(this, null, android.R.attr.buttonBarButtonStyle), text).apply { setOnClickListener { action() } }
-
-        plain("Esc") { view.press(Key.ESCAPE) }
-        plain("Tab") { view.press(Key.TAB) }
-        val ctrl = toggle("Ctrl") { view.ctrl = it }
-        val alt = toggle("Alt") { view.alt = it }
+    private fun buttons(bar: KeyBar) {
+        bar.plain("Esc") { view.press(Key.ESCAPE) }
+        bar.plain("Tab") { view.press(Key.TAB) }
+        val ctrl = bar.toggle("Ctrl") { view.ctrl = it }
+        val alt = bar.toggle("Alt") { view.alt = it }
         view.onModifiersUsed = {
             ctrl.isChecked = false
             alt.isChecked = false
         }
-        for ((text, key) in listOf("←" to Key.LEFT, "↑" to Key.UP, "↓" to Key.DOWN, "→" to Key.RIGHT, "Home" to Key.HOME,
-            "End" to Key.END, "PgUp" to Key.PAGE_UP, "PgDn" to Key.PAGE_DOWN, "Del" to Key.DELETE)) plain(text) { view.press(key) }
-        for (text in listOf("-", "/", "|", "~")) plain(text) { view.type(text) }
+        bar.arrows(view::press)
+        for (text in listOf("-", "/", "|", "~")) bar.plain(text) { view.type(text) }
     }
 
     override fun onStart() {
@@ -114,16 +91,18 @@ class ConsoleActivity : HostActivity() {
     }
 
     private fun open() {
-        val connect = { host: IVmHost -> if (port == 0) host.openConsole(id) else host.connectGuestPort(id, port) }
-        client!!.call(connect, lost = ParcelFileDescriptor::close) { result ->
+        val connect = { host: IVmHost ->
+            if (port == 0) host.openConsole(id) else VmConsole().apply { stream = host.connectGuestPort(id, port) }
+        }
+        client!!.call(connect, lost = { it.stream.close() }) { result ->
             result.onSuccess(::show).onFailure { attach.lost(HostClient.message(this, it)) }
             update()
         }
     }
 
-    private fun show(fd: ParcelFileDescriptor) {
+    private fun show(console: VmConsole) {
         lateinit var s: ConsoleSession
-        s = ConsoleSession(SocketPipe(fd), view.cols, view.rows, port != 0, view::postInvalidateOnAnimation) {
+        s = ConsoleSession(SocketPipe(console.stream), view.cols, view.rows, port != 0, console.historyBytes, view::postInvalidateOnAnimation) {
             runOnUiThread { ended(s) }
         }
         session = s
@@ -166,7 +145,6 @@ class ConsoleActivity : HostActivity() {
 
     companion object {
         const val EXTRA_PORT = "port"
-        const val EXTRA_TITLE = "title"
 
         /** Буфер обмена получает текст через binder, а там предел около 1 МиБ на всё; знак — до трёх байт. */
         private const val MAX_COPY = 200_000

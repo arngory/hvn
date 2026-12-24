@@ -22,6 +22,13 @@ class LinkTest {
     private var state = "a"
     private val refresher = Refresher<String>(back, ui, { state }) { r -> shown += r.fold({ it }, { "!" + it.message }) }
 
+    @Test fun usbNames() {
+        assertThat(UsbNames.title(null, 0x951, 0x1666)).isEqualTo("0951:1666")
+        assertThat(UsbNames.title(" \n", 1, 2)).isEqualTo("0001:0002")
+        assertThat(UsbNames.title("Fla\nsh\u202E ", 1, 2)).isEqualTo("Flash (0001:0002)")
+        assertThat(UsbNames.title("я".repeat(200), 1, 2)).isEqualTo("я".repeat(80) + " (0001:0002)")
+    }
+
     @Test fun manyEventsMakeOneRead() {
         repeat(5) { refresher.request() }
         back.all()
@@ -89,61 +96,16 @@ class LinkTest {
     // ---- ответы гостю ----
 
     /** История — прошлые запросы гостя: ответ на них стал бы вводом в его оболочке. */
-    @Test fun repliesWaitForTheHistoryToEnd() {
-        var now = 0L
-        val gate = ReplyGate { now }
+    @Test fun repliesStartRightAfterTheHistory() {
+        val gate = ReplyGate(10)
+        assertThat(gate.piece(4)).isEqualTo(4)
+        gate.passed(4)
+        assertThat(gate.piece(100)).isEqualTo(6)                    // остальное в этом куске — уже живой вывод
         assertThat(gate.open).isFalse()
-        gate.data()
-        assertThat(gate.open).isFalse()
-        gate.silence()
+        gate.passed(6)
         assertThat(gate.open).isTrue()
-        gate.data()
-        assertThat(gate.open).isTrue()
-    }
-
-    @Test fun endlessOutputDoesNotKeepTheGateShut() {
-        var now = 0L
-        val gate = ReplyGate { now }
-        gate.data()
-        now = ReplyGate.MAX_WAIT_MS - 1
-        gate.data()
-        assertThat(gate.open).isFalse()
-        now = ReplyGate.MAX_WAIT_MS
-        gate.data()
-        assertThat(gate.open).isTrue()
-    }
-
-    // ---- неудачный импорт ----
-
-    private val lost = LostImports()
-    private fun missing(vararg states: Pair<String, Int>) = lost.missing(mapOf(*states)).mapValues { it.value.code }
-
-    /** Хост удаляет такую ВМ сразу: причина есть только в событии. */
-    @Test fun failedImportIsReportedUntilSomebodyTellsIt() {
-        lost.failed("a", LostImports.Failure("A", 6, "no"))
-        assertThat(missing("b" to 1)).containsExactly("a", 6)
-        assertThat(missing()).containsExactly("a", 6)
-        lost.told("a")
-        assertThat(missing()).isEmpty()
-    }
-
-    /** Список, прочитанный до ошибки, ещё показывает импорт. */
-    @Test fun staleListDoesNotHideTheFailure() {
-        lost.failed("a", LostImports.Failure("A", 6, "no"))
-        assertThat(missing("a" to 0)).isEmpty()
-        assertThat(missing()).containsExactly("a", 6)
-    }
-
-    /** ВМ с ошибкой запуска остаётся в списке; её потом удаляет человек, и это не новость. */
-    @Test fun failureOfALivingVmIsNotALostImport() {
-        lost.failed("a", LostImports.Failure("A", 8, "crash"))
-        assertThat(missing("a" to 6)).isEmpty()
-        assertThat(missing()).isEmpty()
-    }
-
-    @Test fun cancelledImportIsNotAFailure() {
-        lost.failed("a", LostImports.Failure("A", LostImports.CANCELLED, "import cancelled"))
-        assertThat(missing()).isEmpty()
+        assertThat(gate.piece(100)).isEqualTo(100)
+        assertThat(ReplyGate(0).open).isTrue()
     }
 
     // ---- когда подключаться ----
@@ -238,6 +200,11 @@ class LinkTest {
     }
 
     // ---- размеры ----
+
+    @Test fun fileNames() {
+        assertThat(listOf("Debian 13", "a/b\\c:d\n", "../x", " . ", "", "я".repeat(200)).map { FileNames.safe(it) })
+            .containsExactly("Debian 13", "a_b_c_d_", "_x", "disk", "disk", "я".repeat(100)).inOrder()
+    }
 
     @Test fun sizes() {
         assertThat(listOf(0L, 1023, 1024, 1536, 700_000_000, 16L shl 30).map { Sizes.text(it) })

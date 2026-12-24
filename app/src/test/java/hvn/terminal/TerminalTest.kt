@@ -285,7 +285,10 @@ class TerminalTest {
         assertThat(s("C", ctrl = true)).isEqualTo("\u0003")
         assertThat(s("[", ctrl = true)).isEqualTo("\u001b")
         assertThat(s(" ", ctrl = true)).isEqualTo("\u0000")
-        assertThat(s("ж", ctrl = true)).isEqualTo("ж")
+        assertThat(s("é", ctrl = true)).isEqualTo("é")
+        // Русская раскладка: действует клавиша, а не буква.
+        assertThat(listOf("с", "С", "в", "я", "х").map { s(it, ctrl = true) })
+            .containsExactly("\u0003", "\u0003", "\u0004", "\u001a", "\u001b").inOrder()
         assertThat(s("b", alt = true)).isEqualTo("\u001bb")
         assertThat(s("a\nb")).isEqualTo("a\rb")
     }

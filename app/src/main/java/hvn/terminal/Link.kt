@@ -34,37 +34,6 @@ class Refresher<T>(
 }
 
 /**
- * Причины неудачных импортов. Хост удаляет такую ВМ сразу, и причина есть только в событии: здесь она ждёт экрана,
- * который её покажет. Только в главном потоке.
- */
-class LostImports {
-    class Failure(val name: String, val code: Int, val message: String?)
-
-    private val failed = HashMap<String, Failure>()
-
-    /** У ВМ [id] ошибка: импорта или работы — станет ясно по списку. */
-    fun failed(id: String, failure: Failure) {
-        if (failure.code != CANCELLED) failed[id] = failure
-    }
-
-    /** [states] — состояния ВМ из списка. Кто в нём остался, у того причина в карточке; IMPORTING — список ещё старый. */
-    fun missing(states: Map<String, Int>): Map<String, Failure> {
-        failed.keys.removeAll { id -> states[id].let { it != null && it != IMPORTING } }
-        return failed.filterKeys { it !in states }
-    }
-
-    fun told(id: String) {
-        failed.remove(id)
-    }
-
-    companion object {
-        /** Из hvn.api: VmInfo.STATE_IMPORTING и IVmHost.ERR_CANCELLED. */
-        private const val IMPORTING = 0
-        const val CANCELLED = 9
-    }
-}
-
-/**
  * Когда подключаться к консоли или порту и почему подключения нет. После обрыва само — только при возврате на экран или
  * новом запуске ВМ, и только если вывод не пропадёт ([keepOutput] — пропадёт: историю порта взять негде).
  */
@@ -139,26 +108,24 @@ object HostError {
 }
 
 /**
- * Можно ли уже отвечать гостю. При подключении хост сначала отдаёт историю консоли, а в ней — прошлые запросы гостя:
- * ответ на них попал бы в его оболочку как ввод. Конец истории хост не отмечает, поэтому ждём первой тишины.
+ * Можно ли уже отвечать гостю. При подключении хост сначала отдаёт [history] байт истории консоли, а в ней — прошлые
+ * запросы гостя: ответ на них попал бы в его оболочку как ввод. Только в потоке чтения.
  */
-class ReplyGate(private val clock: () -> Long) {
-    private val begin = clock()
-    @Volatile var open = false
-        private set
+class ReplyGate(private var history: Int) {
+    val open get() = history <= 0
 
-    fun silence() {
-        open = true
-    }
+    /** Сколько из [size] байт разобрать за раз, чтобы не смешать историю с живым выводом. */
+    fun piece(size: Int) = if (open) size else minOf(size, history)
 
-    fun data() {
-        if (clock() - begin >= MAX_WAIT_MS) open = true
+    fun passed(size: Int) {
+        if (!open) history -= size
     }
+}
 
-    companion object {
-        const val SILENCE_MS = 150
-        const val MAX_WAIT_MS = 2000L
-    }
+object FileNames {
+    /** Имя машины может быть любым, а знаки пути и слишком длинные имена хранилище не примет. */
+    fun safe(name: String): String =
+        name.map { if (it.isISOControl() || it in "/\\:*?\"<>|") '_' else it }.joinToString("").trim().trimStart('.').take(100).ifEmpty { "disk" }
 }
 
 object Sizes {
@@ -176,4 +143,13 @@ object Sizes {
         if (total <= 0) 0 else (done.toDouble() / total * 100).toInt().coerceIn(0, 100)
 
     private val UNITS = listOf("B", "KiB", "MiB", "GiB", "TiB")
+}
+
+object UsbNames {
+    /** [label] устройство придумывает себе само: там бывает что угодно и сколько угодно. */
+    fun title(label: String?, vendorId: Int, productId: Int): String {
+        val id = String.format(Locale.ROOT, "%04x:%04x", vendorId, productId)
+        val name = label.orEmpty().filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }.trim().take(80)
+        return if (name.isEmpty()) id else "$name ($id)"
+    }
 }

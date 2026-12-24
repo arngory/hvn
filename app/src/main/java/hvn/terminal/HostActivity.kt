@@ -77,20 +77,16 @@ abstract class HostActivity : Activity(), HostClient.Listener {
         }
     }
 
-    protected fun failed(e: Throwable) {
-        tell(HostClient.message(this, e))
-    }
+    protected fun failed(e: Throwable) = explain(HostClient.message(this, e))
 
-    /** false — экран уже закрывается. */
-    protected fun tell(text: String, then: () -> Unit = {}): Boolean {
-        if (isFinishing) return false
-        AlertDialog.Builder(this).setMessage(text).setPositiveButton(android.R.string.ok, null)
-            .setOnDismissListener { then() }.show()
-        return true
+    protected fun explain(text: CharSequence) {
+        if (isFinishing) return
+        AlertDialog.Builder(this).setMessage(text).setPositiveButton(android.R.string.ok, null).show()
     }
 
     companion object {
         const val EXTRA_VM = "vm"
+        const val EXTRA_TITLE = "title"
         private const val HOST = "app.hvn.host"
         private const val REQUEST_PERMISSION = 1
 
@@ -102,6 +98,8 @@ abstract class HostActivity : Activity(), HostClient.Listener {
             VmInfo.STATE_PAUSED -> R.string.state_paused
             VmInfo.STATE_STOPPING -> R.string.state_stopping
             VmInfo.STATE_ERROR -> R.string.state_error
+            VmInfo.STATE_IMPORT_FAILED -> R.string.state_import_failed
+            VmInfo.STATE_COPYING -> R.string.state_copying
             else -> R.string.state_unknown
         })
     }

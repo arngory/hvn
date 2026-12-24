@@ -9,8 +9,6 @@ import kotlin.concurrent.withLock
 
 /** Сокет консоли. Кроме [close], всё можно звать из разных потоков. */
 interface Pipe : Closeable {
-    /** Ждёт данных или конца не дольше [ms]. */
-    fun ready(ms: Int): Boolean
     /** -1 — конец. */
     fun read(buf: ByteArray): Int
     fun write(bytes: ByteArray)
@@ -22,12 +20,13 @@ interface Pipe : Closeable {
  * Поток консоли или порта гостя: вывод — в эмулятор, ввод — гостю.
  *
  * Вывод разбирается в потоке чтения: сколько бы гость ни печатал, очереди в главный поток не возникает.
+ * Первые [history] байт вывода напечатаны до подключения.
  */
 class ConsoleSession(
-    private val pipe: Pipe, cols: Int, rows: Int, private val port: Boolean,
+    private val pipe: Pipe, cols: Int, rows: Int, private val port: Boolean, history: Int,
     private val changed: () -> Unit, private val ended: () -> Unit,
 ) {
-    private val gate = ReplyGate { System.nanoTime() / 1_000_000 }
+    private val gate = ReplyGate(history)
     private val input = ArrayBlockingQueue<ByteArray>(MAX_INPUT)
     @Volatile private var closed = false
 
@@ -73,11 +72,15 @@ class ConsoleSession(
     private fun pump() {
         val buf = ByteArray(8192)
         while (!closed) {
-            if (!gate.open && !pipe.ready(ReplyGate.SILENCE_MS)) gate.silence()
             val n = pipe.read(buf)
             if (n < 0) return
-            gate.data()
-            for (from in 0 until n step PIECE) locked { it.feed(buf, from, minOf(from + PIECE, n)) }
+            var from = 0
+            while (from < n) {
+                val size = gate.piece(minOf(PIECE, n - from))
+                locked { it.feed(buf, from, from + size) }
+                gate.passed(size)
+                from += size
+            }
             changed()
         }
     }

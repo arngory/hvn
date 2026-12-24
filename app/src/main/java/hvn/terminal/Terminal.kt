@@ -644,7 +644,8 @@ class Terminal(cols: Int, rows: Int, private val historyLimit: Int, private val 
     }
 
     fun typed(text: String, ctrl: Boolean = false, alt: Boolean = false): ByteArray {
-        val c = text.singleOrNull()?.uppercaseChar()
+        // Ctrl+C остаётся Ctrl+C и в русской раскладке: экранная клавиатура присылает букву, а не клавишу.
+        val c = text.singleOrNull()?.let { CYRILLIC.indexOf(it.lowercaseChar()).let { i -> if (i < 0) it else LATIN[i] } }?.uppercaseChar()
         val s = when {
             !ctrl || c == null -> text.replace("\n", if (newLine) "\r\n" else "\r")
             c in '@'..'_' -> (c.code and 0x1f).toChar().toString()
@@ -671,6 +672,10 @@ class Terminal(cols: Int, rows: Int, private val historyLimit: Int, private val 
         private const val ESC = 0x1b
         private const val SPACE = 0x20
         private const val REPLACEMENT = 0xfffd
+
+        /** Знаки одних и тех же клавиш. */
+        private const val CYRILLIC = "йцукенгшщзхъфывапролджэячсмитьбю"
+        private const val LATIN = "qwertyuiop[]asdfghjkl;'zxcvbnm,."
 
         /** Набор DEC Special Graphics, знаки 0x60–0x7e. */
         private const val LINES = "◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·"

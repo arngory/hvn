@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.RadioGroup
 import android.widget.TextView
@@ -16,11 +17,12 @@ import app.hvn.terminal.R
 import hvn.api.IVmHost
 import hvn.api.VmCreateParams
 import hvn.api.VmInfo
+import hvn.api.VmPort
 import java.io.FileNotFoundException
 import java.util.Locale
 import java.util.concurrent.Executors
 
-/** Новая ВМ или настройки существующей: у той меняются только имя, память, процессоры и сеть. */
+/** Новая ВМ или настройки существующей: у той не меняются источник и настройки гостя, а диск только растёт. */
 class EditActivity : HostActivity() {
     private var id: String? = null
     private var uri: Uri? = null
@@ -29,6 +31,7 @@ class EditActivity : HostActivity() {
     /** Настройки ВМ уже показаны; дальше поля — то, что набрал человек. */
     private var filled = false
     private var wasProxy = false
+    private var diskBytes = 0L
 
     /** Идёт сохранение. Переживает и уход с экрана, и поворот: иначе ошибка пропала бы, а повтор создал бы вторую ВМ. */
     private var saving: Pending<Unit>? = null
@@ -39,10 +42,20 @@ class EditActivity : HostActivity() {
         id = intent.getStringExtra(EXTRA_VM)
         show(R.layout.edit)
         setTitle(if (id == null) R.string.create else R.string.edit)
+        if (id != null) {
+            findViewById<TextView>(R.id.disk_label).setText(R.string.disk_grow)
+            field(R.id.disk).text = null
+            field(R.id.disk).hint = null
+        }
         findViewById<RadioGroup>(R.id.source).setOnCheckedChangeListener { _, _ ->
-            val disk = field(R.id.disk)
-            val text = VmForm.diskFor(form().source, disk.text.toString())
-            if (text != disk.text.toString()) disk.setText(text)
+            if (id != null) return@setOnCheckedChangeListener       // у готовой машины источника нет, а поле диска пустое
+            fun suggest(id: Int, choose: (Source, String) -> String) {
+                val old = field(id).text.toString()
+                val text = choose(form().source, old)
+                if (text != old) field(id).setText(text)
+            }
+            suggest(R.id.disk, VmForm.Companion::diskFor)
+            suggest(R.id.guest_user, VmForm.Companion::userFor)
             update()
         }
         findViewById<RadioGroup>(R.id.network).setOnCheckedChangeListener { _, _ -> update() }
@@ -53,6 +66,7 @@ class EditActivity : HostActivity() {
         if (saved != null) {
             filled = saved.getBoolean("filled")
             wasProxy = saved.getBoolean("wasProxy")
+            diskBytes = saved.getLong("diskBytes")
             saved.getParcelable("uri", Uri::class.java)?.let(::picked)
         }
         update()
@@ -62,6 +76,7 @@ class EditActivity : HostActivity() {
         super.onSaveInstanceState(out)
         out.putBoolean("filled", filled)
         out.putBoolean("wasProxy", wasProxy)
+        out.putLong("diskBytes", diskBytes)
         out.putParcelable("uri", uri)
     }
 
@@ -88,14 +103,21 @@ class EditActivity : HostActivity() {
         val vm = vms.getOrThrow().find { it.vmId == id } ?: return finish()
         filled = true
         wasProxy = vm.networkMode == VmCreateParams.NETWORK_PROXY
+        diskBytes = vm.diskSizeBytes
         field(R.id.name).setText(vm.name)
         field(R.id.memory).setText(String.format(Locale.ROOT, "%d", vm.memoryMib))
         findViewById<RadioGroup>(R.id.cpu).check(if (vm.cpuMode == VmCreateParams.CPU_ALL) R.id.cpu_all else R.id.cpu_one)
+        findViewById<CheckBox>(R.id.display).isChecked = vm.display
+        findViewById<CheckBox>(R.id.speaker).isChecked = vm.speaker
+        findViewById<CheckBox>(R.id.microphone).isChecked = vm.microphone
+        findViewById<CheckBox>(R.id.shared_folder).isChecked = vm.sharedFolder
+        findViewById<CheckBox>(R.id.usb).isChecked = vm.usb
         findViewById<RadioGroup>(R.id.network).check(when (vm.networkMode) {
             VmCreateParams.NETWORK_NONE -> R.id.network_none
             VmCreateParams.NETWORK_PROXY -> R.id.network_proxy
             else -> R.id.network_user
         })
+        field(R.id.ports).setText(vm.ports.joinToString(" ") { PortPair(it.hostPort, it.guestPort).toString() })
         update()
     }
 
@@ -109,6 +131,11 @@ class EditActivity : HostActivity() {
         name = field(R.id.name).text.toString(),
         memoryMib = field(R.id.memory).text.toString(),
         allCpus = findViewById<RadioGroup>(R.id.cpu).checkedRadioButtonId == R.id.cpu_all,
+        display = findViewById<CheckBox>(R.id.display).isChecked,
+        speaker = findViewById<CheckBox>(R.id.speaker).isChecked,
+        microphone = findViewById<CheckBox>(R.id.microphone).isChecked,
+        sharedFolder = findViewById<CheckBox>(R.id.shared_folder).isChecked,
+        usb = findViewById<CheckBox>(R.id.usb).isChecked,
         source = when (findViewById<RadioGroup>(R.id.source).checkedRadioButtonId) {
             R.id.source_installer -> Source.INSTALLER
             R.id.source_image -> Source.IMAGE
@@ -116,6 +143,7 @@ class EditActivity : HostActivity() {
         },
         file = file,
         diskGib = field(R.id.disk).text.toString(),
+        diskBytes = diskBytes,
         network = when (findViewById<RadioGroup>(R.id.network).checkedRadioButtonId) {
             R.id.network_user -> Network.USER
             R.id.network_proxy -> Network.PROXY
@@ -124,6 +152,7 @@ class EditActivity : HostActivity() {
         proxyHost = field(R.id.proxy_host).text.toString(),
         proxyPort = field(R.id.proxy_port).text.toString(),
         wasProxy = wasProxy,
+        ports = field(R.id.ports).text.toString(),
         guestUser = field(R.id.guest_user).text.toString(),
         sshKey = field(R.id.ssh_key).text.toString(),
         hostname = field(R.id.hostname).text.toString(),
@@ -135,12 +164,19 @@ class EditActivity : HostActivity() {
             findViewById<View>(id).visibility = if (visible) View.VISIBLE else View.GONE
         }
         show(R.id.only_new, id == null)
+        show(R.id.guest_box, id == null)
         show(R.id.file_box, form.source != Source.EMPTY)
-        show(R.id.disk_note, form.source == Source.IMAGE)
+        show(R.id.disk_note, form.source == Source.IMAGE || filled)
+        if (filled) findViewById<TextView>(R.id.disk_note).text = getString(R.string.disk_grow_note, Sizes.text(diskBytes))
         show(R.id.proxy_box, form.network == Network.PROXY)
         show(R.id.proxy_note, id != null && wasProxy)
-        findViewById<TextView>(R.id.file).text =
-            file?.let { getString(R.string.file_value, it.name, Sizes.text(it.size)) } ?: getString(R.string.no_file)
+        show(R.id.ports_box, form.network != Network.NONE)
+        val picked = file
+        findViewById<TextView>(R.id.file).text = when {
+            picked == null -> getString(R.string.no_file)
+            picked.size > 0 -> getString(R.string.file_value, picked.name, Sizes.text(picked.size))
+            else -> getString(R.string.bad_file)
+        }
         findViewById<Button>(R.id.save).setText(if (id == null) R.string.create else R.string.save)
         // Пока прежние настройки не показаны, сохранить значило бы затереть их.
         findViewById<Button>(R.id.save).isEnabled = saving == null && (id == null || filled)
@@ -190,26 +226,31 @@ class EditActivity : HostActivity() {
     private fun save() {
         val form = form()
         val checked = form.check(editing = id != null)
-        for ((field, view, error) in FIELDS) mark(view, error.takeIf { field in checked.errors })
+        for ((field, view, error) in FIELDS) {
+            val text = if (field == Field.DISK && id != null) R.string.bad_disk_grow else error
+            mark(view, text.takeIf { field in checked.errors })
+        }
         FIELDS.firstOrNull { it.first in checked.errors }?.let {
             val view = findViewById<View>(it.second)
             view.requestFocus()
             view.requestRectangleOnScreen(Rect(0, 0, view.width, view.height))
             return
         }
-        val client = client ?: return
+        // Причина написана вверху формы, а кнопка внизу.
+        val client = client ?: return explain(findViewById<TextView>(R.id.problem).text)
         val source = uri
         val command = Pending<Unit>()
         saving = command
         update()
-        client.run({ host -> send(host, form, checked, source) }, command::finish)
+        client.run({ host -> send(host, form, checked, source) }, done = command::finish)
         command.attach(::saved)
     }
 
     private fun saved(result: Result<Unit>) {
+        if (result.isSuccess) return finish()                       // кнопка остаётся погашенной: экран закроется не сразу
         saving = null
         update()
-        result.onSuccess { finish() }.onFailure(::failed)
+        result.onFailure(::failed)
     }
 
     private fun send(host: IVmHost, form: VmForm, checked: VmForm.Checked, source: Uri?) {
@@ -217,10 +258,21 @@ class EditActivity : HostActivity() {
             name = checked.name
             memoryMib = checked.memoryMib
             cpuMode = if (form.allCpus) VmCreateParams.CPU_ALL else VmCreateParams.CPU_ONE
+            display = form.display
+            speaker = form.speaker
+            microphone = form.microphone
+            sharedFolder = form.sharedFolder
+            usb = form.usb
             diskSizeBytes = checked.diskBytes
             networkMode = form.network.mode
             proxyHost = checked.proxyHost
             proxyPort = checked.proxyPort
+            ports = checked.ports.map { pair ->
+                VmPort().apply {
+                    hostPort = pair.phone
+                    guestPort = pair.guest
+                }
+            }.toTypedArray()
             guestUser = checked.guestUser
             sshPublicKey = checked.sshKey
             hostname = checked.hostname
@@ -251,6 +303,7 @@ class EditActivity : HostActivity() {
             Triple(Field.DISK, R.id.disk, R.string.bad_disk),
             Triple(Field.PROXY_HOST, R.id.proxy_host, R.string.bad_proxy),
             Triple(Field.PROXY_PORT, R.id.proxy_port, R.string.bad_port),
+            Triple(Field.PORTS, R.id.ports, R.string.bad_ports),
             Triple(Field.GUEST_USER, R.id.guest_user, R.string.bad_user),
             Triple(Field.SSH_KEY, R.id.ssh_key, R.string.bad_key),
             Triple(Field.HOSTNAME, R.id.hostname, R.string.bad_hostname),

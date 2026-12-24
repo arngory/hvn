@@ -63,7 +63,8 @@ class VmListActivity : HostActivity() {
 
     override fun onVms(vms: Result<List<VmInfo>>) {
         this.vms = vms.getOrDefault(emptyList())
-        progress.keys.retainAll(this.vms.filter { it.state == VmInfo.STATE_IMPORTING }.map { it.vmId }.toSet())
+        progress.keys.retainAll(this.vms.filter { it.state == VmInfo.STATE_IMPORTING || it.state == VmInfo.STATE_COPYING }
+            .map { it.vmId }.toSet())
         adapter.notifyDataSetChanged()
         val error = vms.exceptionOrNull()
         when {
@@ -79,8 +80,6 @@ class VmListActivity : HostActivity() {
         val percent = Sizes.percent(copied, total)
         if (progress.put(vmId, percent) != percent) adapter.notifyDataSetChanged()
     }
-
-    override fun onImportFailed(vmId: String, text: String) = tell(text)
 
     override fun onUnavailable(text: String, fix: Pair<String, () -> Unit>?) {
         vms = emptyList()

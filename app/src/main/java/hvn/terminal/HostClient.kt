@@ -1,9 +1,11 @@
 package hvn.terminal
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -23,40 +25,32 @@ class HostClient(private val context: Context, private val listener: Listener) {
         /** Список целиком, после каждого изменения; ошибка — служба недоступна. */
         fun onVms(vms: Result<List<VmInfo>>)
         fun onImportProgress(vmId: String, copied: Long, total: Long) {}
-
-        /** Импорт не удался, и ВМ уже нет. false — сказать об этом здесь некому. */
-        fun onImportFailed(vmId: String, text: String): Boolean = false
+        fun onUsbChanged() {}
+        fun onUsbPermission(deviceName: String, granted: Boolean) {}
     }
 
     private val ui = Handler(Looper.getMainLooper())
     private val reader = Executors.newSingleThreadExecutor()
-    private val refresher = Refresher(::read, { r -> ui.post(r) }, { connected(api).listVms() }, ::shown)
+    private val refresher = refresher({ it.listVms() }, listener::onVms)
     @Volatile private var api: IVmHost? = null
     @Volatile private var closed = false
 
     private val callback = object : IVmHostCallback.Stub() {
-        override fun onVmStateChanged(info: VmInfo) {
-            if (info.state == VmInfo.STATE_ERROR) {
-                val failure = LostImports.Failure(info.name, info.lastErrorCode, info.lastErrorMessage)
-                ui.post { LOST.failed(info.vmId, failure) }         // раньше списка, который прочтут ниже
-            }
-            refresher.request()
-        }
+        override fun onVmStateChanged(info: VmInfo) = refresher.request()
         override fun onVmDeleted(vmId: String) = refresher.request()
         override fun onImportProgress(vmId: String, copiedBytes: Long, totalBytes: Long) {
-            ui.post { if (!closed) listener.onImportProgress(vmId, copiedBytes, totalBytes) }
+            tell { onImportProgress(vmId, copiedBytes, totalBytes) }
         }
+        override fun onUsbDevicesChanged() = tell { onUsbChanged() }
+        override fun onUsbPermission(deviceName: String, granted: Boolean) = tell { onUsbPermission(deviceName, granted) }
     }
 
-    private fun shown(vms: Result<List<VmInfo>>) {
-        vms.onSuccess { list ->
-            for ((id, f) in LOST.missing(list.associate { it.vmId to it.state })) {
-                val text = context.getString(R.string.import_failed, f.name) + "\n" + message(context, f.code, f.message)
-                if (listener.onImportFailed(id, text)) LOST.told(id)
-            }
-        }
-        listener.onVms(vms)
+    private fun tell(event: Listener.() -> Unit) {
+        ui.post { if (!closed) listener.event() }
     }
+
+    fun <T> refresher(read: (IVmHost) -> T, show: (Result<T>) -> Unit) =
+        Refresher(::read, { r -> ui.post(r) }, { read(connected(api)) }, show)
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -106,14 +100,15 @@ class HostClient(private val context: Context, private val listener: Listener) {
     }
 
     /** Результат после [close] не отдаётся никому: владеющее им (дескриптор) обязан закрыть [lost]. */
-    fun <T> call(block: (IVmHost) -> T, lost: (T) -> Unit = {}, done: (Result<T>) -> Unit) =
-        run(block) { result -> if (closed) result.onSuccess(lost) else done(result) }
+    fun <T> call(block: (IVmHost) -> T, lost: (T) -> Unit = {}, undo: () -> Unit = {}, done: (Result<T>) -> Unit) =
+        run(block, undo) { result -> if (closed) result.onSuccess(lost) else done(result) }
 
-    /** Как [call], но результат отдаётся и после [close]. */
-    fun <T> run(block: (IVmHost) -> T, done: (Result<T>) -> Unit) {
+    /** Как [call], но результат отдаётся и после [close]. [undo] — в фоне при любой неудаче, и если связи уже нет. */
+    fun <T> run(block: (IVmHost) -> T, undo: () -> Unit = {}, done: (Result<T>) -> Unit) {
         val host = api                                              // сейчас: команда не пропадёт, если экран тут же закроют
         COMMANDS.execute {
             val result = runCatching { block(connected(host)) }
+            if (result.isFailure) undo()
             ui.post { done(result) }
         }
     }
@@ -135,14 +130,26 @@ class HostClient(private val context: Context, private val listener: Listener) {
         private val SERVICE = ComponentName("app.hvn.host", "hvn.host.HvnHostService")
         private val COMMANDS = Executors.newCachedThreadPool()
 
-        /** Одни на процесс: о неудаче может узнать один экран, а показать — следующий. */
-        private val LOST = LostImports()
+        /** Окно службы, которое спрашивает для неё микрофон. */
+        val ASK_MICROPHONE = Intent().setComponent(ComponentName(SERVICE.packageName, "hvn.host.MicrophoneActivity"))
+
+        fun microphoneAllowed(context: Context) = context.packageManager.checkPermission(
+            Manifest.permission.RECORD_AUDIO, SERVICE.packageName) == PackageManager.PERMISSION_GRANTED
+
+        /** Перед startVm: только служба, запущенная из видимого окна, звучит в фоне и слышит микрофон. */
+        fun announceStart(context: Context) {
+            try {
+                context.startForegroundService(Intent(IVmHost.ACTION_START).setComponent(SERVICE))
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "announceStart", e)                      // окно уже не видно; машина запустится и так
+            }
+        }
 
         /** Что показать человеку. */
         fun message(context: Context, e: Throwable): String =
             message(context, HostError.code(e), e.message, if (e is RemoteException) R.string.err_connection else R.string.err_other)
 
-        private fun message(context: Context, code: Int, text: String?, other: Int = R.string.err_other): String {
+        fun message(context: Context, code: Int, text: String?, other: Int = R.string.err_other): String {
             val id = when (code) {
                 IVmHost.ERR_INVALID_ARGUMENT -> R.string.err_argument
                 IVmHost.ERR_NOT_FOUND -> R.string.err_not_found

@@ -53,6 +53,32 @@
         </RadioGroup>
         <TextView
             style="@style/Label"
+            android:text="@string/devices" />
+        <CheckBox
+            android:id="@+id/display"
+            style="@style/Field"
+            android:checked="true"
+            android:text="@string/device_display" />
+        <CheckBox
+            android:id="@+id/speaker"
+            style="@style/Field"
+            android:checked="true"
+            android:text="@string/device_speaker" />
+        <CheckBox
+            android:id="@+id/microphone"
+            style="@style/Field"
+            android:text="@string/device_microphone" />
+        <CheckBox
+            android:id="@+id/shared_folder"
+            style="@style/Field"
+            android:checked="true"
+            android:text="@string/shared_folder" />
+        <CheckBox
+            android:id="@+id/usb"
+            style="@style/Field"
+            android:text="@string/usb" />
+        <TextView
+            style="@style/Label"
             android:text="@string/network" />
         <RadioGroup
             android:id="@+id/network"
@@ -99,6 +125,22 @@
             android:importantForAutofill="no" />
         </LinearLayout>
         <LinearLayout
+            android:id="@+id/ports_box"
+            style="@style/Field"
+            android:orientation="vertical">
+
+        <EditText
+            android:id="@+id/ports"
+            style="@style/Field"
+            android:hint="@string/ports_hint"
+            android:inputType="textNoSuggestions"
+            android:maxLines="1"
+            android:importantForAutofill="no" />
+        <TextView
+            style="@style/Field"
+            android:text="@string/ports_note" />
+        </LinearLayout>
+        <LinearLayout
             android:id="@+id/only_new"
             style="@style/Field"
             android:orientation="vertical">
@@ -140,7 +182,9 @@
             android:layout_height="wrap_content"
             android:text="@string/pick" />
         </LinearLayout>
+        </LinearLayout>
         <TextView
+            android:id="@+id/disk_label"
             style="@style/Label"
             android:text="@string/disk" />
         <EditText
@@ -155,6 +199,11 @@
             android:id="@+id/disk_note"
             style="@style/Field"
             android:text="@string/disk_note" />
+        <LinearLayout
+            android:id="@+id/guest_box"
+            style="@style/Field"
+            android:orientation="vertical">
+
         <TextView
             style="@style/Label"
             android:text="@string/guest" />

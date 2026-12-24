@@ -6,7 +6,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.text.InputType
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.GestureDetector
@@ -16,7 +15,6 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -24,7 +22,7 @@ import kotlin.math.ceil
 import kotlin.math.max
 
 /** Рисует [Terminal] и переводит клавиатуру, экранную и настоящую, в байты для гостя. */
-class ConsoleView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
+class ConsoleView(context: Context, attrs: AttributeSet?) : View(context, attrs), Typist {
 
     var session: ConsoleSession? = null
         set(value) {
@@ -34,9 +32,17 @@ class ConsoleView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             invalidate()
         }
 
-    /** Нажаты кнопками под экраном и действуют на один следующий знак. */
+    /** Нажаты кнопками под экраном и действуют на один следующий знак; набранного раньше не касаются. */
     var ctrl = false
+        set(on) {
+            if (on) finishWord()
+            field = on
+        }
     var alt = false
+        set(on) {
+            if (on) finishWord()
+            field = on
+        }
     var onModifiersUsed: () -> Unit = {}
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE }
@@ -161,10 +167,14 @@ class ConsoleView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     // ---- ввод ----
 
-    fun press(key: Key) {
+    override fun press(key: Key) {
         finishWord()
         send { it.key(key, ctrl, alt) }
     }
+
+    override fun erase(count: Int) = repeat(count) { send { it.key(Key.BACKSPACE, ctrl, alt) } }
+
+    override val modifierHeld get() = ctrl || alt
 
     fun type(text: CharSequence) {
         finishWord()
@@ -176,13 +186,12 @@ class ConsoleView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         send { it.pasted(text) }
     }
 
-    private fun typed(text: CharSequence) {
+    override fun typed(text: CharSequence) {
         if (text.isNotEmpty()) send { it.typed(text.toString(), ctrl, alt) }
     }
 
-    /** Недобранное в клавиатуре человек набрал раньше, чем нажал кнопку. */
     private fun finishWord() {
-        if (typing?.finish() == true) context.getSystemService(InputMethodManager::class.java)!!.restartInput(this)
+        typing?.finishWord()
     }
 
     private fun send(bytes: (Terminal) -> ByteArray) {
@@ -202,7 +211,7 @@ class ConsoleView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val heldCtrl = event.isCtrlPressed
         val heldAlt = event.metaState and KeyEvent.META_ALT_LEFT_ON != 0
         finishWord()
-        val key = KEYS[code]
+        val key = Typing.KEYS[code]
         if (key != null) {
             send { it.key(key, ctrl || heldCtrl, alt || heldAlt, event.isShiftPressed) }
             return true
@@ -218,54 +227,11 @@ class ConsoleView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     override fun onCheckIsTextEditor() = true
 
     override fun onCreateInputConnection(info: EditorInfo): InputConnection {
-        // Без подсказок и запоминания: здесь набирают команды и пароли.
-        info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        info.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_NONE
-        return Typing().also { typing = it }
+        Typing.describe(info)
+        return Typing(this, this).also { typing = it }
     }
 
     private var typing: Typing? = null
-
-    /** Гостю уходит только законченное: недобранное слово клавиатура ещё может заменить. */
-    private inner class Typing : BaseInputConnection(this, false) {
-        private var composing = ""
-
-        override fun commitText(text: CharSequence, position: Int): Boolean {
-            composing = ""
-            typed(text)
-            return true
-        }
-
-        override fun setComposingText(text: CharSequence, position: Int): Boolean {
-            composing = text.toString()
-            return true
-        }
-
-        override fun finishComposingText(): Boolean {
-            finish()
-            return true
-        }
-
-        /** true — было что отправить. */
-        fun finish(): Boolean {
-            val text = composing
-            composing = ""
-            typed(text)
-            return text.isNotEmpty()
-        }
-
-        override fun deleteSurroundingText(before: Int, after: Int): Boolean {
-            repeat(before.coerceAtMost(MAX_DELETE)) { send { it.key(Key.BACKSPACE, ctrl, alt) } }
-            return true
-        }
-
-        override fun deleteSurroundingTextInCodePoints(before: Int, after: Int) = deleteSurroundingText(before, after)
-
-        override fun performEditorAction(action: Int): Boolean {
-            press(Key.ENTER)
-            return true
-        }
-    }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
@@ -275,20 +241,6 @@ class ConsoleView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private companion object {
         const val FOREGROUND = 0xffe5e5e5.toInt()
         const val BACKGROUND = Color.BLACK
-        const val MAX_DELETE = 64
         const val MAX_SPOKEN = 4000
-        val KEYS = mapOf(
-            KeyEvent.KEYCODE_DPAD_UP to Key.UP, KeyEvent.KEYCODE_DPAD_DOWN to Key.DOWN,
-            KeyEvent.KEYCODE_DPAD_LEFT to Key.LEFT, KeyEvent.KEYCODE_DPAD_RIGHT to Key.RIGHT,
-            KeyEvent.KEYCODE_MOVE_HOME to Key.HOME, KeyEvent.KEYCODE_MOVE_END to Key.END,
-            KeyEvent.KEYCODE_PAGE_UP to Key.PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN to Key.PAGE_DOWN,
-            KeyEvent.KEYCODE_INSERT to Key.INSERT, KeyEvent.KEYCODE_FORWARD_DEL to Key.DELETE,
-            KeyEvent.KEYCODE_DEL to Key.BACKSPACE, KeyEvent.KEYCODE_TAB to Key.TAB, KeyEvent.KEYCODE_ESCAPE to Key.ESCAPE,
-            KeyEvent.KEYCODE_ENTER to Key.ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER to Key.ENTER,
-            KeyEvent.KEYCODE_F1 to Key.F1, KeyEvent.KEYCODE_F2 to Key.F2, KeyEvent.KEYCODE_F3 to Key.F3,
-            KeyEvent.KEYCODE_F4 to Key.F4, KeyEvent.KEYCODE_F5 to Key.F5, KeyEvent.KEYCODE_F6 to Key.F6,
-            KeyEvent.KEYCODE_F7 to Key.F7, KeyEvent.KEYCODE_F8 to Key.F8, KeyEvent.KEYCODE_F9 to Key.F9,
-            KeyEvent.KEYCODE_F10 to Key.F10, KeyEvent.KEYCODE_F11 to Key.F11, KeyEvent.KEYCODE_F12 to Key.F12,
-        )
     }
 }

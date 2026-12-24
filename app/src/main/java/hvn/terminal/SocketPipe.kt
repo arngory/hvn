@@ -4,24 +4,12 @@ import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
-import android.system.StructPollfd
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
 class SocketPipe(private val fd: ParcelFileDescriptor) : Pipe {
     private val source = FileInputStream(fd.fileDescriptor)
     private val sink = FileOutputStream(fd.fileDescriptor)
-
-    override fun ready(ms: Int): Boolean {
-        val poll = StructPollfd()
-        poll.fd = fd.fileDescriptor
-        poll.events = OsConstants.POLLIN.toShort()
-        return try {
-            Os.poll(arrayOf(poll), ms) > 0
-        } catch (_: ErrnoException) {
-            true                                                    // что не так, скажет чтение
-        }
-    }
 
     override fun read(buf: ByteArray) = source.read(buf)
 

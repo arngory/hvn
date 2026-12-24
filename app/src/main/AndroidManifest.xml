@@ -31,11 +31,27 @@
             android:name="hvn.terminal.EditActivity"
             android:exported="false"
             android:parentActivityName="hvn.terminal.VmListActivity" />
+        <activity
+            android:name="hvn.terminal.SnapshotsActivity"
+            android:exported="false"
+            android:parentActivityName="hvn.terminal.VmListActivity" />
+        <activity
+            android:name="hvn.terminal.UsbActivity"
+            android:exported="false"
+            android:parentActivityName="hvn.terminal.VmListActivity" />
         <!-- Консоль не пересоздаётся: иначе каждый поворот переподключал бы её и терял бы прокрутку. -->
         <activity
             android:name="hvn.terminal.ConsoleActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- Не пересоздаётся и здесь: раскрытие телефона и картинка в картинке не должны закрывать экран гостя. -->
+        <activity
+            android:name="hvn.terminal.ScreenActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|keyboard|keyboardHidden|navigation|touchscreen|colorMode|uiMode"
+            android:exported="false"
+            android:supportsPictureInPicture="true"
             android:theme="@android:style/Theme.DeviceDefault"
             android:windowSoftInputMode="adjustResize" />
     </application>

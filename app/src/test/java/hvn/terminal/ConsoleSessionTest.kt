@@ -24,15 +24,6 @@ class ConsoleSessionTest {
         fun guest(s: String) = fromGuest.add(s.toByteArray())
         fun typed() = synchronized(toGuest) { toGuest.toString() }
 
-        override fun ready(ms: Int): Boolean {
-            val end = System.nanoTime() + ms * 1_000_000L
-            while (fromGuest.isEmpty() && down.count > 0) {
-                if (System.nanoTime() > end) return false
-                Thread.sleep(1)
-            }
-            return true
-        }
-
         override fun read(buf: ByteArray): Int {
             while (true) {
                 if (closes.get() > 0) usedAfterClose = true
@@ -61,8 +52,8 @@ class ConsoleSessionTest {
     }
 
     private val ended = CountDownLatch(1)
-    private fun session(wire: Pipe, port: Boolean = false) =
-        ConsoleSession(wire, 20, 5, port, {}, { ended.countDown() }).also { it.start() }
+    private fun session(wire: Pipe, port: Boolean = false, history: Int = 0) =
+        ConsoleSession(wire, 20, 5, port, history, {}, { ended.countDown() }).also { it.start() }
 
     private fun ConsoleSession.text() = locked { it.allText() }
 
@@ -92,16 +83,15 @@ class ConsoleSessionTest {
         assertEnded(wire)
     }
 
-    /** Запрос из истории без ответа, живой — с ответом. */
+    /** Запрос из истории без ответа, живой — с ответом, даже если они пришли одним куском. */
     @Test fun onlyLiveQueriesAreAnswered() {
         val wire = Wire()
-        wire.guest("\u001b[6n$ ")
-        val s = session(wire)
-        eventually { s.text() == "$" }
-        Thread.sleep(3L * ReplyGate.SILENCE_MS)
-        assertThat(wire.typed()).isEmpty()
-        wire.guest("\u001b[6n")
+        val history = "\u001b[6n$ "
+        wire.guest("$history\u001b[6n")
+        val s = session(wire, history = history.length)
         eventually { wire.typed() == "\u001b[1;3R" }
+        wire.guest("x\u001b[6n")
+        eventually { wire.typed() == "\u001b[1;3R\u001b[1;4R" }
         s.close()
         assertEnded(wire)
     }
@@ -169,13 +159,12 @@ class ConsoleSessionTest {
     @Test fun floodAndScreenTakeTurns() {
         val down = CountDownLatch(1)
         val pipe = object : Pipe {
-            override fun ready(ms: Int) = true
             override fun read(buf: ByteArray): Int = if (down.count == 0L) -1 else buf.size.also { buf.fill('x'.code.toByte()) }
             override fun write(bytes: ByteArray) {}
             override fun shutdown() = down.countDown()
             override fun close() {}
         }
-        val s = ConsoleSession(pipe, 5000, 2, false, {}, { ended.countDown() }).also { it.start() }
+        val s = ConsoleSession(pipe, 5000, 2, false, 0, {}, { ended.countDown() }).also { it.start() }
         val at = (1..100).map {
             s.locked { t ->
                 Thread.sleep(1)                                     // разбор успевает встать в очередь
@@ -192,7 +181,7 @@ class ConsoleSessionTest {
         repeat(200) {
             val wire = Wire()
             val done = CountDownLatch(1)
-            val s = ConsoleSession(wire, 20, 5, false, {}, { done.countDown() })
+            val s = ConsoleSession(wire, 20, 5, false, 0, {}, { done.countDown() })
             s.start()
             wire.guest("x")
             s.close()
