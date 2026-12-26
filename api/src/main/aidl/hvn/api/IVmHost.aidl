@@ -6,6 +6,7 @@ import hvn.api.VmConsole;
 import hvn.api.VmCreateParams;
 import hvn.api.VmDisplay;
 import hvn.api.VmDisplayParams;
+import hvn.api.VmDisplaySize;
 import hvn.api.VmInfo;
 import hvn.api.VmSnapshot;
 
@@ -23,7 +24,7 @@ import hvn.api.VmSnapshot;
  */
 interface IVmHost {
     /** Version of this file. */
-    const int VERSION = 1;
+    const int VERSION = 2;
 
     /** See startVm(). */
     const String ACTION_START = "app.hvn.host.START";
@@ -78,7 +79,8 @@ interface IVmHost {
 
     /**
      * Starts a stopped machine. Returns before the guest boots; failures arrive as STATE_ERROR. May fail with ERR_BAD_STATE
-     * when the caller is in the background.
+     * when the caller is in the background. When the guest reboots, the machine goes through STATE_STARTING again by itself, unless
+     * it has run for less than 15 seconds: a disk without a system would reboot forever.
      *
      * Right before the call, while the window of the caller is visible, call
      * startForegroundService(new Intent(ACTION_START).setComponent(...)) for this same service. Without it the machine works,
@@ -117,6 +119,9 @@ interface IVmHost {
     /**
      * Serial console of a running or paused machine: recent output, then live output; everything written to the stream is
      * typed to the guest. The stream ends when the machine is deleted or the client reads too slowly.
+     *
+     * Since version 2 also of a stopped one: what its guest printed last, for example why it did not boot. The service remembers
+     * that while it lives; ERR_BAD_STATE: it does not.
      */
     VmConsole openConsole(String vmId);
 
@@ -160,7 +165,7 @@ interface IVmHost {
      */
     void exportDisk(String vmId, long snapshotId, in ParcelFileDescriptor destination);
 
-    /** Stops the copy. The machine and its disk stay as they were. */
+    /** Stops the copy. The machine and its disk stay as they were. Fails with ERR_BAD_STATE once the copy is complete. */
     void cancelCopy(String vmId);
 
     /** What is plugged into the device now. Android does not show hubs, ordinary keyboards and mice. */
@@ -180,4 +185,35 @@ interface IVmHost {
      * again only after it is plugged in anew.
      */
     void detachUsbDevice(String vmId, String deviceName);
+
+    /**
+     * startVm() with a screen of this size instead of 1280x720. Text consoles and installers may stay at the size they were
+     * started with, so pass the size of the window that is going to show the machine. Ignored by a machine without a screen.
+     */
+    void startVmWithScreen(String vmId, in VmDisplaySize size);
+
+    /** Deletes the install image of a stopped machine: once the system is installed, it only takes space. */
+    void removeInstallMedia(String vmId);
+
+    /** Space that the disk, the install image and the snapshots take on the device. The shared folder is not counted. */
+    long getUsedBytes(String vmId);
+
+    /**
+     * Copies an install image, raw, to a stopped machine, in the background: see STATE_COPYING. It replaces the previous one,
+     * which stays until the copy is ready. The machine then boots from it, whatever its disk has, until the guest itself
+     * reboots or shuts down: that is how installers finish. An image given to createVm() is booted in the same way.
+     *
+     * @param image see importImage().
+     */
+    void attachInstallMedia(String vmId, in ParcelFileDescriptor image, long imageSizeBytes);
+
+    /**
+     * Creates a machine with a copy of the disk of a stopped one, in the background, and returns its id. Meanwhile the new machine
+     * is in STATE_IMPORTING and the old one in STATE_COPYING; cancelImport() of the former and cancelCopy() of the latter both
+     * stop the copy and delete the new machine. If it fails, the new one is in STATE_IMPORT_FAILED.
+     *
+     * To the guest it is the same machine: same host name, SSH keys and network card address. Settings are copied, except the
+     * ports: two machines cannot listen on the same one. Snapshots, the install image and the shared folder are not copied.
+     */
+    String cloneVm(String vmId, String name);
 }

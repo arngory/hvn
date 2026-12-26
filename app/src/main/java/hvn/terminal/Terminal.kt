@@ -64,30 +64,55 @@ enum class Key(internal val code: Int, internal val final: Char) {
  */
 class Terminal(cols: Int, rows: Int, private val historyLimit: Int, private val reply: (ByteArray) -> Unit) {
 
-    private class Line(cols: Int, style: Long) {
+    /** Окно стало уже — строка остаётся целой, а за край [cols] просто не видно; первая же правка забывает то, что за краем. */
+    private class Line(private var cols: Int, style: Long) {
         /** Кодовые точки; 0 — вторая половина широкого знака. */
-        var chars = IntArray(cols) { SPACE }
-        var styles = LongArray(cols) { style }
+        private var chars = IntArray(cols) { SPACE }
+        private var styles = LongArray(cols) { style }
 
         val blank get() = chars.all { it == SPACE }
 
+        /** У широкого знака на самом краю видна была бы только половина. */
+        fun char(x: Int) = if (x == cols - 1 && width(chars[x]) == 2) SPACE else chars[x]
+
+        fun style(x: Int) = styles[x]
+
+        /** Вместе с тем, что за краем. */
+        fun text() = StringBuilder().also { s -> for (c in chars) if (c != 0) s.appendCodePoint(c) }.trimEnd()
+
         fun resize(cols: Int) {
+            this.cols = cols
             val old = chars.size
-            if (cols == old) return
+            if (cols <= old) return
             chars = chars.copyOf(cols)
             styles = styles.copyOf(cols)
-            if (cols > old) chars.fill(SPACE, old, cols) else if (width(chars[cols - 1]) == 2) chars[cols - 1] = SPACE
+            chars.fill(SPACE, old, cols)
+        }
+
+        private fun forget() {
+            if (chars.size == cols) return
+            cut(cols)
+            chars = chars.copyOf(cols)
+            styles = styles.copyOf(cols)
         }
 
         /** Граница между x-1 и x: широкий знак поперёк неё пропадает целиком. */
-        fun cut(x: Int) {
+        private fun cut(x: Int) {
             if (x in 1 until chars.size && chars[x] == 0) {
                 chars[x - 1] = SPACE
                 chars[x] = SPACE
             }
         }
 
+        /** [w] — сколько столбцов занимает [c]. */
+        fun put(x: Int, c: Int, w: Int, style: Long) {
+            erase(x, x + w, style)
+            chars[x] = c
+            if (w == 2) chars[x + 1] = 0
+        }
+
         fun erase(from: Int, to: Int, style: Long) {
+            forget()
             cut(from)
             cut(to)
             chars.fill(SPACE, from, to)
@@ -96,6 +121,7 @@ class Terminal(cols: Int, rows: Int, private val historyLimit: Int, private val 
 
         /** Сдвинуть [from, конец) на n вправо (n > 0) или влево; освободившееся стереть. */
         fun shift(from: Int, n: Int, style: Long) {
+            forget()
             val end = chars.size
             cut(from)
             if (n > 0) {
@@ -126,7 +152,13 @@ class Terminal(cols: Int, rows: Int, private val historyLimit: Int, private val 
     var rows = rows
         private set
     var cursorX = 0
-        private set
+        private set(x) {
+            field = x
+            farX = x
+        }
+
+    /** Куда лёг бы следующий знак, пока окно не стало уже: если с тех пор курсор не двигался, туда же он и вернётся. */
+    private var farX = 0
     var cursorY = 0
         private set
     var cursorVisible = true
@@ -157,16 +189,12 @@ class Terminal(cols: Int, rows: Int, private val historyLimit: Int, private val 
     private var shift = 0
     private var last = SPACE
 
-    fun cell(x: Int, y: Int): Int = line(y).chars[x]
+    fun cell(x: Int, y: Int): Int = line(y).char(x)
 
-    fun style(x: Int, y: Int): Long = line(y).styles[x]
+    fun style(x: Int, y: Int): Long = line(y).style(x)
 
     /** История и экран без пустых концов. */
-    fun allText(): String = (-historySize until rows).joinToString("\n") { y ->
-        val s = StringBuilder()
-        for (c in line(y).chars) if (c != 0) s.appendCodePoint(c)
-        s.trimEnd()
-    }.trimEnd('\n')
+    fun allText(): String = (-historySize until rows).joinToString("\n") { line(it).text() }.trimEnd('\n')
 
     /** Строки истории — с отрицательными номерами, -1 — ближайшая к экрану. */
     private fun line(y: Int) = if (y < 0) history[history.size + y] else screen.lines[y]
@@ -477,14 +505,7 @@ class Terminal(cols: Int, rows: Int, private val historyLimit: Int, private val 
         }
         val line = screen.lines[cursorY]
         if (insert) line.shift(cursorX, minOf(w, cols - cursorX), blankStyle())
-        line.cut(cursorX)
-        line.cut(cursorX + w)
-        line.chars[cursorX] = shown
-        line.styles[cursorX] = style
-        if (w == 2) {
-            line.chars[cursorX + 1] = 0
-            line.styles[cursorX + 1] = style
-        }
+        line.put(cursorX, shown, w, style)
         wrapNext = autoWrap && cursorX + w == cols
         cursorX = minOf(cursorX + w, cols - 1)
     }
@@ -578,7 +599,7 @@ class Terminal(cols: Int, rows: Int, private val historyLimit: Int, private val 
 
     // ---- размер окна ----
 
-    /** Строки не переносятся заново: что не влезло по ширине, пропадает. */
+    /** Строки не переносятся заново: что не влезло по ширине, не видно, пока окно снова не станет шире. */
     fun resize(cols: Int, rows: Int) {
         if (cols == this.cols && rows == this.rows) return
         val current = alt
@@ -595,7 +616,10 @@ class Terminal(cols: Int, rows: Int, private val historyLimit: Int, private val 
         this.rows = rows
         top = 0
         bottom = rows - 1
-        moveTo(cursorX, cursorY)
+        val far = if (wrapNext && farX == cursorX) farX + 1 else farX           // следующий знак ложится не под курсор, а после него
+        moveTo(far, cursorY)
+        farX = far
+        wrapNext = autoWrap && far >= cols
     }
 
     /** Возвращает, где теперь строка [cursor]. */

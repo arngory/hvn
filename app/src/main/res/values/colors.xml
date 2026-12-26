@@ -1,4 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Роли цветов Android: они следуют за обоями и темой телефона. -->
 <resources>
     <color name="icon_background">#FF1F3A4D</color>
+    <!-- Экран машины тёмный в любой теме. -->
+    <color name="machine_back">#FF0E2D35</color>
+    <!-- Подложка значка поверх картинки машины. -->
+    <color name="shade">#99000000</color>
+
+    <color name="background">@android:color/system_background_light</color>
+    <color name="card">@android:color/system_surface_container_light</color>
+    <color name="card_high">@android:color/system_surface_container_high_light</color>
+    <color name="tone">@android:color/system_secondary_container_light</color>
+    <color name="on_tone">@android:color/system_on_secondary_container_light</color>
+    <color name="primary">@android:color/system_primary_light</color>
+    <color name="on_primary">@android:color/system_on_primary_light</color>
+    <color name="accent">@android:color/system_primary_container_light</color>
+    <color name="on_accent">@android:color/system_on_primary_container_light</color>
+    <color name="ink">@android:color/system_on_surface_light</color>
+    <color name="note">@android:color/system_on_surface_variant_light</color>
+    <color name="line">@android:color/system_outline_variant_light</color>
+    <color name="outline">@android:color/system_outline_light</color>
+    <color name="danger">@android:color/system_error_light</color>
+    <color name="alarm">@android:color/system_error_container_light</color>
+    <color name="on_alarm">@android:color/system_on_error_container_light</color>
+    <!-- Зелёного среди ролей Android нет. -->
+    <color name="good">#FFD3EBD1</color>
+    <color name="on_good">#FF123A1C</color>
 </resources>

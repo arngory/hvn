@@ -1,6 +1,8 @@
 package hvn.terminal
 
+import java.text.NumberFormat
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -16,15 +18,23 @@ class Refresher<T>(
     private val show: (Result<T>) -> Unit,
 ) {
     private val asked = AtomicBoolean()
+    private val waiting = ConcurrentLinkedQueue<() -> Unit>()
     @Volatile private var closed = false
 
-    fun request() {
+    /** [before] — перед показом того, что прочитано уже после этой просьбы. */
+    fun request(before: (() -> Unit)? = null) {
+        before?.let(waiting::add)
         if (closed || !asked.compareAndSet(false, true)) return
         background(Runnable {
             asked.set(false)                                        // до чтения: событие во время него — новая просьба
             if (closed) return@Runnable
+            val heard = generateSequence(waiting::poll).toList()
             val result = runCatching(read)
-            ui(Runnable { if (!closed) show(result) })
+            ui(Runnable {
+                if (closed) return@Runnable
+                heard.forEach { it() }
+                show(result)
+            })
         })
     }
 
@@ -73,33 +83,6 @@ class Attach(private val keepOutput: Boolean) {
     }
 }
 
-/** Результат долгой команды: ждёт, пока экран, который могли пересоздать, не заберёт его. Только в главном потоке. */
-class Pending<T> {
-    private var result: Result<T>? = null
-    private var owner: ((Result<T>) -> Unit)? = null
-
-    fun attach(owner: (Result<T>) -> Unit) {
-        this.owner = owner
-        deliver()
-    }
-
-    fun detach() {
-        owner = null
-    }
-
-    fun finish(result: Result<T>) {
-        this.result = result
-        deliver()
-    }
-
-    private fun deliver() {
-        val owner = owner ?: return
-        val result = result ?: return
-        this.result = null
-        owner(result)
-    }
-}
-
 object HostError {
     private val CODE = Regex("""\(code (\d{1,9})\)$""")
 
@@ -129,20 +112,21 @@ object FileNames {
 }
 
 object Sizes {
-    fun text(bytes: Long): String {
-        var v = bytes.toDouble()
-        var i = 0
-        while (v >= 1024 && i < UNITS.lastIndex) {
-            v /= 1024
-            i++
-        }
-        return String.format(Locale.ROOT, "%.1f", v).removeSuffix(".0") + " " + UNITS[i]
-    }
-
     fun percent(done: Long, total: Long): Int =
         if (total <= 0) 0 else (done.toDouble() / total * 100).toInt().coerceIn(0, 100)
 
-    private val UNITS = listOf("B", "KiB", "MiB", "GiB", "TiB")
+    /** Номер единицы, в которой [bytes] читается лучше всего: 0 — байты, 1 — КБ, …, 4 — ТБ. */
+    fun unit(bytes: Long): Int {
+        var i = 0
+        while (i < 4 && bytes shr 10 * (i + 1) > 0) i++
+        return i
+    }
+
+    /** [bytes] в единицах [unit]: десятые — только у чисел меньше десяти, как на полосе места в Android. */
+    fun number(bytes: Long, unit: Int, locale: Locale): String {
+        val v = bytes / Math.scalb(1.0, 10 * unit)
+        return NumberFormat.getInstance(locale).apply { maximumFractionDigits = if (v < 9.95) 1 else 0 }.format(v)
+    }
 }
 
 object UsbNames {

@@ -4,7 +4,7 @@ import hvn.api.VmPort;
 
 /** Snapshot of one machine. */
 parcelable VmInfo {
-    /** The image is being copied. cancelImport() is the only call allowed. */
+    /** The image, or the disk of another machine, is being copied. cancelImport() is the only call allowed. */
     const int STATE_IMPORTING = 0;
     const int STATE_STOPPED = 1;
     /** The start is in progress. Only getVm() is useful until it ends. */
@@ -18,8 +18,8 @@ parcelable VmInfo {
     const int STATE_IMPORT_FAILED = 7;
 
     /**
-     * The disk of a stopped machine is being copied: a snapshot, its restoration or an export. cancelCopy() is the only call
-     * allowed. STATE_STOPPED comes next; lastErrorCode tells whether the copy failed.
+     * Files of a stopped machine are being copied: a snapshot, its restoration, an export, a clone or an install image.
+     * cancelCopy() is the only call allowed. STATE_STOPPED comes next; lastErrorCode tells whether the copy failed.
      */
     const int STATE_COPYING = 8;
 
@@ -29,7 +29,7 @@ parcelable VmInfo {
     /** One of STATE_. A client must accept values it does not know. */
     int state;
     int memoryMib;
-    /** One of VmCreateParams.CPU_. */
+    /** One of VmCreateParams.CPU_, meaningful while cpuCount is 0. */
     int cpuMode;
     /** Size of the disk the guest sees; it takes less space until filled. */
     long diskSizeBytes;
@@ -48,4 +48,14 @@ parcelable VmInfo {
     boolean sharedFolder;
     boolean usb;
     VmPort[] ports;
+    /** See VmCreateParams. 0: see cpuMode. Since version 2. */
+    int cpuCount;
+    /** One of VmCreateParams.DESKTOP_. Since version 2. */
+    int desktop;
+    /** The install image is still attached, see IVmHost.removeInstallMedia(). Since version 2. */
+    boolean installMedia;
+    /** The next boot is from the install image: the guest has not finished with it yet. Since version 2. */
+    boolean bootsInstallMedia;
+    /** SystemClock.elapsedRealtime() of the last boot of the guest, 0 unless it runs or is paused. Since version 2. */
+    long runningSinceMs;
 }

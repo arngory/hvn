@@ -13,11 +13,17 @@ parcelable VmCreateParams {
     const int NETWORK_OTHER_USER_VPN = 2;
     /** Every TCP connection of the guest goes through an HTTP proxy (CONNECT); nothing goes past it. */
     const int NETWORK_PROXY = 3;
+    const int DESKTOP_NONE = 0;
+    /** Phosh, a desktop for phones. */
+    const int DESKTOP_PHOSH = 1;
+    /** Xfce, a light desktop for a mouse and a wide window. */
+    const int DESKTOP_XFCE = 2;
 
     /** 1 to 64 characters, need not be unique. */
     String name;
     /** From 256 to half of the memory of the device. */
     int memoryMib;
+    /** Only while cpuCount is 0. */
     int cpuMode = CPU_ONE;
     /** Multiple of 4096, at least 1 GiB for an empty disk, at most 256 GiB. */
     long diskSizeBytes;
@@ -55,4 +61,17 @@ parcelable VmCreateParams {
     VmPort[] ports;
     /** A USB controller. Nothing is attached to it by itself, see IVmHost.attachUsbDevice(). */
     boolean usb;
+    /**
+     * Number of virtual processors, at most as many as the device has (Runtime.availableProcessors()). That many means the same
+     * as CPU_ALL. 0: see cpuMode; in updateVm() a cpuMode equal to the current one then keeps the number. Since version 2;
+     * version 1 ignores it.
+     */
+    int cpuCount;
+    /**
+     * A desktop that the guest downloads and installs at its first boot, showing the progress on the screen. For cloud images of
+     * Debian; needs guestUser, display, NETWORK_USER_VPN and a disk of at least 8 GiB. Its scale fits the screen of the first
+     * start, see IVmHost.startVmWithScreen(). In updateVm() DESKTOP_NONE keeps it; it cannot be changed. Since version 2; version 1
+     * ignores it.
+     */
+    int desktop = DESKTOP_NONE;
 }

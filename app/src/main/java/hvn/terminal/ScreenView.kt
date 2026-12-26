@@ -1,22 +1,25 @@
 package hvn.terminal
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
-import android.os.Binder
+import android.graphics.Region
 import android.os.RemoteException
 import android.os.SystemClock
-import android.util.AttributeSet
 import android.util.Log
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import hvn.api.IVmDisplay
+import hvn.api.IVmDisplayCallback
 import hvn.api.VmDisplay
 import hvn.api.VmDisplayParams
 import hvn.api.VmDisplaySize
@@ -25,40 +28,73 @@ import hvn.api.VmDisplaySize
  * Экран гостя. Картинку рисует и касания принимает окно службы, вложенное в [surface]; отсюда гостю уходят клавиши, мышь и
  * размеры.
  */
-class ScreenView(context: Context, attrs: AttributeSet?) : ViewGroup(context, attrs), Typist {
+class ScreenView(context: Context) : ViewGroup(context), Typist {
     private val surface = SurfaceView(context)
     private var screen: VmDisplay? = null
     private var guest = Picture.DEFAULT
     private var told: Rect? = null
 
-    /** Для службы: пока он жив, жив и экран. */
-    private val token = Binder()
+    /** Для службы: пока он жив, жив и экран. Свой у каждого открытия: известие о прежнем экране может опоздать. */
+    private inner class Token : IVmDisplayCallback.Stub() {
+        override fun onFrame(frame: Bitmap) = this@ScreenView.onFrame(frame)
+
+        override fun onClosed() {
+            post {
+                if (token !== this) return@post
+                token = null
+                if (screen == null) return@post                     // ещё открывается: остальное сделает show()
+                drop()
+                this@ScreenView.onClosed()
+            }
+        }
+    }
+
+    private var token: Token? = null
+
+    /** Экран закрыла служба. */
+    var onClosed: () -> Unit = {}
+
+    /** Последний кадр: приходит в потоке Binder уже после [drop]. */
+    var onFrame: (Bitmap) -> Unit = {}
+
+    /** Служба умеет отдавать кадр. */
+    var framed = false
 
     /** Вид готов показать экран. */
     var onReady: () -> Unit = {}
-    val ready get() = isAttachedToWindow && surface.width > 0 && rootSurfaceControl != null
+    val ready get() = isAttachedToWindow && !isLayoutRequested && surface.width > 0 && rootSurfaceControl != null
     val shown get() = screen != null
 
-    /** Разрешение гостя следует за окном. */
-    var fit = false
-        set(on) {
-            field = on
+    /** Разрешение гостя; null — следует за окном. */
+    var fixed: Picture? = Picture.DEFAULT
+        set(size) {
+            field = size
             settle.run()
         }
 
     /** Окно временно маленькое (картинка в картинке): разрешение гостя не трогать. */
     var small = false
+        set(on) {
+            field = on
+            if (!on) settleSoon()                                   // окно могло вырасти раньше, чем пришло это известие
+        }
 
     private fun wanted(width: Int, height: Int) =
-        if (small || width == 0 || height == 0) guest
-        else if (fit) Picture.guestFor(width, height, resources.displayMetrics.density)
-        else Picture.DEFAULT
+        fixed ?: if (small || width == 0 || height == 0) guest else Picture.guest(width, height, density)
+
+    private val density get() = resources.displayMetrics.density
 
     private val settle = Runnable {
         val wanted = wanted(width, height)
         if (wanted == guest) return@Runnable
         guest = wanted
         requestLayout()
+    }
+
+    /** Поворот, клавиатура и раскрытие телефона меняют размер в несколько шагов. */
+    private fun settleSoon() {
+        removeCallbacks(settle)
+        postDelayed(settle, SETTLE_MS)
     }
 
     init {
@@ -74,21 +110,31 @@ class ScreenView(context: Context, attrs: AttributeSet?) : ViewGroup(context, at
         hostToken = rootSurfaceControl!!.inputTransferToken
         displayId = display.displayId
         size = size()
-        client = token
+        client = Token().also { token = it }
     }
 
     fun show(opened: VmDisplay) {
+        if (token == null) {                                        // закрыт раньше, чем показан
+            close(opened)
+            return onClosed()
+        }
         screen = opened
         told = null
         surface.setChildSurfacePackage(opened.surface)
         tellSize()                                                  // пока экран открывался, окно могло измениться
+        openHole()
     }
 
     fun drop() {
+        captureOnFocus = false
         val old = screen ?: return
-        releaseKeys()
+        pressed.release()
+        if (hasPointerCapture()) releasePointerCapture()            // без экрана мышь осталась бы ничьей: ни у гостя, ни у телефона
+        if (framed) tell { it.requestFrame(FRAME_WIDTH) }
         screen = null
+        token = null
         close(old)
+        openHole()
     }
 
     fun setTouchpad(on: Boolean) = tell { it.setPointerMode(if (on) IVmDisplay.POINTER_TOUCHPAD else IVmDisplay.POINTER_TOUCH) }
@@ -116,18 +162,14 @@ class ScreenView(context: Context, attrs: AttributeSet?) : ViewGroup(context, at
         if (screen == null && surface.width > 0) post { if (ready) onReady() }
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
-        // Поворот, клавиатура и раскрытие телефона меняют размер в несколько шагов.
-        removeCallbacks(settle)
-        postDelayed(settle, SETTLE_MS)
-    }
+    override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) = settleSoon()
 
     private fun size() = VmDisplaySize().apply {
         viewWidth = surface.width
         viewHeight = surface.height
         guestWidth = guest.width
         guestHeight = guest.height
-        guestDpi = GUEST_DPI
+        guestDpi = if (fixed != null) Picture.DPI else Picture.dpi(density)
     }
 
     private fun tellSize() {
@@ -146,55 +188,70 @@ class ScreenView(context: Context, attrs: AttributeSet?) : ViewGroup(context, at
         }
     }
 
+    // ---- касания ----
+
+    /** То, что нарисовано поверх картинки и берёт касания само. */
+    var over: List<View> = emptyList()
+    private var hole: Region? = null
+    private val layoutDone = ViewTreeObserver.OnGlobalLayoutListener(::openHole)
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnGlobalLayoutListener(layoutDone)
+    }
+
+    override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnGlobalLayoutListener(layoutDone)
+        super.onDetachedFromWindow()
+    }
+
+    /** Окно службы лежит под нашим и получает только те касания, которых наше не берёт. */
+    private fun openHole() {
+        val root = rootSurfaceControl ?: return
+        val next = if (screen == null) null else touchable(rootView, surface, over)
+        if (next == hole) return
+        hole = next
+        root.setTouchableRegion(next)
+    }
+
+    /** Тачпад рядом с экраном: касания с него. */
+    fun moveMouse(event: MotionEvent) = tell { it.sendTouchpad(event) }
+
+    /** [button] — MotionEvent.BUTTON_. */
+    fun mouseButton(button: Int, down: Boolean) = tell { it.setMouseButton(button, down) }
+
     // ---- клавиатура ----
 
-    /** Нажатые у гостя: настоящие клавиши и кнопки-модификаторы под экраном. */
-    private val held = LinkedHashSet<Int>()
-    private val armed = LinkedHashSet<Int>()
+    private val pressed = Pressed({ code, down -> tell { it.sendKey(code, down) } }) { onModifiersUsed() }
+
+    /** Кнопки-модификаторы отпущены. */
     var onModifiersUsed: () -> Unit = {}
 
     private var typing: Typing? = null
 
-    override val modifierHeld get() = armed.isNotEmpty()
+    override val modifierHeld get() = pressed.modifier
 
-    /** Модификатор остаётся нажатым до следующей клавиши или до повторного нажатия кнопки. */
     fun arm(modifier: Int, on: Boolean) {
-        if (on == modifier in armed) return
         typing?.finishWord()
-        if (on) armed += modifier else armed -= modifier
-        key(modifier, on)
+        pressed.arm(modifier, on)
     }
+
+    fun disarm() = pressed.disarm()
 
     override fun press(key: Key) {
         typing?.finishWord()
-        stroke(Stroke(GuestKeys.code(key), false))
+        pressed.stroke(Stroke(GuestKeys.code(key), false))
     }
 
-    override fun erase(count: Int) = repeat(count) { stroke(Stroke(GuestKeys.code(Key.BACKSPACE), false)) }
-
-    override fun typed(text: CharSequence) = GuestKeys.strokes(text).forEach(::stroke)
-
-    private fun stroke(s: Stroke) {
-        if (s.shift) key(GuestKeys.SHIFT, true)
-        key(s.key, true)
-        key(s.key, false)
-        if (s.shift) key(GuestKeys.SHIFT, false)
-        if (armed.isEmpty()) return
-        armed.forEach { key(it, false) }
-        armed.clear()
-        onModifiersUsed()
+    /** Все клавиши сразу, например Ctrl+Alt+Del; числа — коды Linux. */
+    fun chord(vararg codes: Int) {
+        typing?.finishWord()
+        pressed.chord(*codes)
     }
 
-    private fun key(code: Int, down: Boolean) = tell { it.sendKey(code, down) }
+    override fun erase(count: Int) = repeat(count) { pressed.stroke(Stroke(GuestKeys.code(Key.BACKSPACE), false)) }
 
-    private fun releaseKeys() {
-        held.forEach { key(it, false) }
-        held.clear()
-        if (armed.isEmpty()) return
-        armed.forEach { key(it, false) }
-        armed.clear()
-        onModifiersUsed()
-    }
+    override fun typed(text: CharSequence) = GuestKeys.strokes(text).forEach(pressed::stroke)
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
         if (event.isSystem) return super.onKeyDown(code, event)
@@ -202,7 +259,7 @@ class ScreenView(context: Context, attrs: AttributeSet?) : ViewGroup(context, at
         val scan = event.scanCode
         if (scan != 0) {
             // Повторяет удержанную клавишу сам гость.
-            if (event.repeatCount == 0 && held.add(scan)) key(scan, true)
+            if (event.repeatCount == 0) pressed.down(scan)
             return true
         }
         // Клавиша от экранной клавиатуры.
@@ -219,14 +276,14 @@ class ScreenView(context: Context, attrs: AttributeSet?) : ViewGroup(context, at
 
     override fun onKeyUp(code: Int, event: KeyEvent): Boolean {
         if (event.isSystem) return super.onKeyUp(code, event)
-        if (held.remove(event.scanCode)) key(event.scanCode, false)
+        pressed.up(event.scanCode)
         return true
     }
 
     /** Отпускание клавиши, нажатой здесь, могло достаться другому окну. */
     override fun onWindowFocusChanged(focused: Boolean) {
         super.onWindowFocusChanged(focused)
-        if (!focused) return releaseKeys()
+        if (!focused) return pressed.release()
         if (!captureOnFocus) return
         captureOnFocus = false
         requestPointerCapture()
@@ -272,9 +329,7 @@ class ScreenView(context: Context, attrs: AttributeSet?) : ViewGroup(context, at
     companion object {
         private const val TAG = "Hvn"
         private const val SETTLE_MS = 300L
-
-        /** Как у ВМ при запуске. */
-        private const val GUEST_DPI = 160
+        private const val FRAME_WIDTH = 720
 
         fun close(display: VmDisplay) {
             try {
@@ -283,6 +338,18 @@ class ScreenView(context: Context, attrs: AttributeSet?) : ViewGroup(context, at
                 // служба умерла, а с ней и экран
             }
             display.surface.release()
+        }
+
+        private fun place(v: View): Rect {
+            val at = IntArray(2)
+            v.getLocationInWindow(at)
+            return Rect(at[0], at[1], at[0] + v.width, at[1] + v.height)
+        }
+
+        /** Всё окно [root], кроме картинки, и то, что лежит поверх неё. */
+        fun touchable(root: View, picture: View, over: List<View>) = Region(0, 0, root.width, root.height).apply {
+            op(place(picture), Region.Op.DIFFERENCE)
+            for (v in over) if (v.isShown) op(place(v), Region.Op.UNION)
         }
     }
 }

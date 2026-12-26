@@ -3,10 +3,12 @@ package hvn.terminal
 import com.google.common.truth.Truth.assertThat
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -153,28 +155,46 @@ class ConsoleSessionTest {
     }
 
     /**
-     * Экран и ввод берут тот же замок, что и разбор. Гость печатает без остановки: между двумя захватами экрана разбор
-     * должен пройти ровно один кусок — не больше (экран ждал бы) и не меньше (ждал бы разбор).
+     * Экран и ввод берут тот же замок, что и разбор. Гость печатает без остановки: если в очереди к замку сначала разбор,
+     * а за ним экран, разбор должен пройти ровно один кусок — не больше (экран ждал бы) и не меньше (ждал бы разбор).
      */
     @Test fun floodAndScreenTakeTurns() {
         val down = CountDownLatch(1)
+        val reader = CompletableFuture<Thread>()
         val pipe = object : Pipe {
-            override fun read(buf: ByteArray): Int = if (down.count == 0L) -1 else buf.size.also { buf.fill('x'.code.toByte()) }
+            override fun read(buf: ByteArray): Int {
+                reader.complete(Thread.currentThread())
+                if (down.count == 0L) return -1
+                buf.fill('x'.code.toByte())
+                buf[FLOOD - 1] = '\r'.code.toByte()                 // строка не кончается: место в ней — число байт по модулю FLOOD
+                return FLOOD
+            }
             override fun write(bytes: ByteArray) {}
             override fun shutdown() = down.countDown()
             override fun close() {}
         }
-        val s = ConsoleSession(pipe, 5000, 2, false, 0, {}, { ended.countDown() }).also { it.start() }
-        val at = (1..100).map {
-            s.locked { t ->
-                Thread.sleep(1)                                     // разбор успевает встать в очередь
+        val s = ConsoleSession(pipe, FLOOD + 1, 2, false, 0, {}, { ended.countDown() }).also { it.start() }
+        val steps = List(100) {
+            val seen = CompletableFuture<Int>()
+            val from = s.locked { t ->
+                reader.get(5, TimeUnit.SECONDS).awaitQueued()
+                thread { seen.complete(s.locked { it.cursorX }) }.awaitQueued()
                 t.cursorX
             }
+            Math.floorMod(seen.get(5, TimeUnit.SECONDS) - from, FLOOD)
         }
         s.close()
         assertThat(ended.await(5, TimeUnit.SECONDS)).isTrue()
-        val steps = at.zipWithNext { a, b -> Math.floorMod(b - a, 5000) }.sorted()
-        assertThat(steps[steps.size / 2]).isEqualTo(256)
+        assertThat(steps.toSet()).containsExactly(256)
+    }
+
+    /** Ждать, пока поток не встанет в очередь к замку: больше ему останавливаться негде. */
+    private fun Thread.awaitQueued() {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (state != Thread.State.WAITING) {
+            check(System.nanoTime() < end) { "$name is $state" }
+            Thread.sleep(0, 100_000)
+        }
     }
 
     @Test fun closingAtOnceIsClean() {
@@ -189,5 +209,9 @@ class ConsoleSessionTest {
             assertThat(wire.closes.get()).isEqualTo(1)
             assertThat(wire.usedAfterClose).isFalse()
         }
+    }
+
+    private companion object {
+        const val FLOOD = 4096
     }
 }

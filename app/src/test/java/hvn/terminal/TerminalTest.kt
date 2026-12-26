@@ -245,9 +245,72 @@ class TerminalTest {
         assertThat(t.at()).isEqualTo(3 to 1)
         assertThat((-2..-1).map { t.row(it) }).containsExactly("1", "2").inOrder()
         t.resize(6, 4)
-        assertThat(t.text()).containsExactly("1", "2", "3", "prom").inOrder()
-        assertThat(t.at()).isEqualTo(3 to 3)
+        assertThat(t.text()).containsExactly("1", "2", "3", "prompt").inOrder()
+        assertThat(t.at()).isEqualTo(5 to 3)
         assertThat(t.historySize).isEqualTo(0)
+    }
+
+    /** Телефон повернули и вернули: ни экран, ни история не должны потерять правую часть строк. */
+    @Test fun narrowWindowHidesButDoesNotCut() {
+        val t = term(cols = 8, rows = 2).put("\u001b[31m12345678\u001b[m\r\n漢漢漢漢\r\nabcdefgh")
+        t.resize(5, 2)
+        assertThat((-1..1).map { t.row(it) }).containsExactly("12345", "漢漢", "abcde").inOrder()
+        assertThat(t.cell(4, 0)).isEqualTo(' '.code)                // от третьего знака видна только половина
+        assertThat(t.allText()).isEqualTo("12345678\n漢漢漢漢\nabcdefgh")
+        t.resize(8, 2)
+        assertThat((-1..1).map { t.row(it) }).containsExactly("12345678", "漢漢漢漢", "abcdefgh").inOrder()
+        assertThat(t.style(7, -1)).isEqualTo(Style.of(Style.indexed(1), Style.NONE, 0))
+        t.resize(12, 2)
+        assertThat(t.row(1)).isEqualTo("abcdefgh")
+    }
+
+    /** Спрятанное принадлежит прежней строке: к тому, что гость написал в узком окне, оно не относится. */
+    @Test fun changedLineForgetsWhatWasHidden() {
+        val hidden = { sent: String -> term(cols = 8, rows = 1).put("abcdefgh").apply { resize(4, 1) }.put(sent).apply { resize(8, 1) }.row(0) }
+        assertThat(hidden("\rX")).isEqualTo("Xbcd")
+        assertThat(hidden("\r\u001b[K")).isEmpty()
+        assertThat(hidden("\u001b[2J")).isEmpty()
+        assertThat(hidden("\r\u001b[X")).isEqualTo(" bcd")
+        assertThat(hidden("\r\u001b[2P")).isEqualTo("cd")
+        assertThat(hidden("\r\u001b[@")).isEqualTo(" abc")
+        assertThat(hidden("\r\u001b[C")).isEqualTo("abcdefgh")      // курсор строку не меняет
+    }
+
+    /** Гость о ширине окна не знает и пишет дальше с того столбца, где остановился. */
+    @Test fun cursorComesBackWithTheWidth() {
+        val t = term(cols = 8, rows = 2).put("$ word")
+        t.resize(4, 2)
+        assertThat(t.at()).isEqualTo(3 to 0)
+        t.resize(8, 2)
+        assertThat(t.put("s").row(0)).isEqualTo("$ words")
+        t.resize(4, 2)
+        t.put("\r")
+        t.resize(8, 2)
+        assertThat(t.at()).isEqualTo(0 to 0)
+    }
+
+    /** Строка заполнена до края, а окно поменяло размер: следующий знак не должен лечь поверх последнего. */
+    @Test fun fullLineIsNotOverwrittenAfterAResize() {
+        fun full(vararg sizes: Pair<Int, Int>) = term(cols = 4, rows = 3).put("abcd").apply { for ((cols, rows) in sizes) resize(cols, rows) }.put("e")
+        assertThat(full(4 to 2).text()).containsExactly("abcd", "e").inOrder()
+        assertThat(full(6 to 2).row(0)).isEqualTo("abcde")
+        assertThat(full(2 to 2, 4 to 2).text()).containsExactly("abcd", "e").inOrder()
+        assertThat(full(2 to 2, 3 to 2, 6 to 2).row(0)).isEqualTo("abcde")
+        val still = term(cols = 4, rows = 3).put("\u001b[?7labcd")
+        still.resize(4, 2)
+        assertThat(still.put("e").row(0)).isEqualTo("abce")
+    }
+
+    /** Курсор остался за краем узкого окна: знак ложится на новую строку, а спрятанное цело. */
+    @Test fun characterBeyondTheEdgeStartsANewLine() {
+        for (cols in 3..6) {
+            val t = term(cols = 8, rows = 3).put("abcdef").apply { resize(cols, 3) }.put("g")
+            assertThat(t.text()).containsExactly("abcdef".take(cols), "g", "").inOrder()
+            t.resize(8, 3)
+            assertThat(t.text()).containsExactly("abcdef", "g", "").inOrder()
+        }
+        val still = term(cols = 8, rows = 3).put("\u001b[?7labcdef").apply { resize(4, 3) }.put("g")
+        assertThat(still.text()).containsExactly("abcg", "", "").inOrder()
     }
 
     @Test fun resizeOfAnEmptyBottomDropsItFirst() {

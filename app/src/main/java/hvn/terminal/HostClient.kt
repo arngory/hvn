@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.IBinder
@@ -15,6 +16,7 @@ import app.hvn.terminal.R
 import hvn.api.IVmHost
 import hvn.api.IVmHostCallback
 import hvn.api.VmInfo
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
@@ -31,8 +33,15 @@ class HostClient(private val context: Context, private val listener: Listener) {
 
     private val ui = Handler(Looper.getMainLooper())
     private val reader = Executors.newSingleThreadExecutor()
-    private val refresher = refresher({ it.listVms() }, listener::onVms)
+
+    /** Место на дисках и снимки служба считает долго: список машин этого не ждёт. */
+    private val slowReader = Executors.newSingleThreadExecutor()
+    private val refresher = refresher(reader, { host -> host.listVms().also { version = host.version } }, listener::onVms)
     @Volatile private var api: IVmHost? = null
+
+    /** Версия службы; известна к первому удачному [Listener.onVms]. */
+    @Volatile var version = 0
+        private set
     @Volatile private var closed = false
 
     private val callback = object : IVmHostCallback.Stub() {
@@ -49,8 +58,11 @@ class HostClient(private val context: Context, private val listener: Listener) {
         ui.post { if (!closed) listener.event() }
     }
 
-    fun <T> refresher(read: (IVmHost) -> T, show: (Result<T>) -> Unit) =
-        Refresher(::read, { r -> ui.post(r) }, { read(connected(api)) }, show)
+    /** Закрывает его тот, кто взял. */
+    fun <T> slowRefresher(read: (IVmHost) -> T, show: (Result<T>) -> Unit) = refresher(slowReader, read, show)
+
+    private fun <T> refresher(thread: Executor, read: (IVmHost) -> T, show: (Result<T>) -> Unit) =
+        Refresher({ task -> read(thread, task) }, { r -> ui.post(r) }, { read(connected(api)) }, show)
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -76,17 +88,30 @@ class HostClient(private val context: Context, private val listener: Listener) {
             api = null
             refresher.request()
             context.unbindService(this)
+            bound = false
             bind()
         }
     }
+    private var bound = false
 
     /** false — службы в системе нет. */
-    fun bind(): Boolean = context.bindService(Intent().setComponent(SERVICE), connection, Context.BIND_AUTO_CREATE)
+    fun bind(): Boolean {
+        if (!installed(context)) return false
+        bound = true                                                // отвязывать нужно и то, что не привязалось
+        return context.bindService(Intent().setComponent(SERVICE), connection, Context.BIND_AUTO_CREATE)
+    }
+
+    /**
+     * Прочитать список ещё раз: о том, что было до перемены у клиента, служба не напомнит. [before] — перед показом списка, который
+     * прочитан уже после этого вызова.
+     */
+    fun refresh(before: (() -> Unit)? = null) = refresher.request(before)
 
     fun close() {
         closed = true
         refresher.close()
-        context.unbindService(connection)
+        if (bound) context.unbindService(connection)
+        bound = false
         val host = api
         api = null
         reader.execute {
@@ -97,6 +122,7 @@ class HostClient(private val context: Context, private val listener: Listener) {
             }
         }
         reader.shutdown()
+        slowReader.shutdown()
     }
 
     /** Результат после [close] не отдаётся никому: владеющее им (дескриптор) обязан закрыть [lost]. */
@@ -116,9 +142,9 @@ class HostClient(private val context: Context, private val listener: Listener) {
     private fun connected(host: IVmHost?) = host ?: throw RemoteException("not connected")
 
     /** Событие службы может прийти одновременно с [close]. */
-    private fun read(task: Runnable) {
+    private fun read(thread: Executor, task: Runnable) {
         try {
-            reader.execute(task)
+            thread.execute(task)
         } catch (_: RejectedExecutionException) {
             // показывать уже некому
         }
@@ -129,6 +155,42 @@ class HostClient(private val context: Context, private val listener: Listener) {
         private const val TAG = "Hvn"
         private val SERVICE = ComponentName("app.hvn.host", "hvn.host.HvnHostService")
         private val COMMANDS = Executors.newCachedThreadPool()
+
+        /**
+         * Служба — только та, что пришла с системой: там, где её нет, имя пакета свободно, и чужое приложение под этим именем
+         * получило бы образы дисков и ввод консоли. Подпись не сверяется: ключ у каждой сборки прошивки свой.
+         */
+        fun installed(context: Context) = try {
+            context.packageManager.getApplicationInfo(SERVICE.packageName, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+
+        fun allowed(context: Context) = context.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED
+
+        /** Одна команда там, где связи со службой нет; о неудаче сказать некому. */
+        fun once(context: Context, block: (IVmHost) -> Unit) {
+            val app = context.applicationContext
+            if (!installed(app) || !allowed(app)) return
+            app.bindService(Intent().setComponent(SERVICE), object : ServiceConnection {
+                private var used = false
+
+                override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                    if (used) return
+                    used = true
+                    COMMANDS.execute {
+                        try {
+                            block(IVmHost.Stub.asInterface(binder))
+                        } catch (e: Exception) {
+                            Log.w(TAG, "once", e)
+                        }
+                        app.unbindService(this)
+                    }
+                }
+
+                override fun onServiceDisconnected(name: ComponentName) {}
+            }, Context.BIND_AUTO_CREATE)
+        }
 
         /** Окно службы, которое спрашивает для неё микрофон. */
         val ASK_MICROPHONE = Intent().setComponent(ComponentName(SERVICE.packageName, "hvn.host.MicrophoneActivity"))
@@ -146,8 +208,8 @@ class HostClient(private val context: Context, private val listener: Listener) {
         }
 
         /** Что показать человеку. */
-        fun message(context: Context, e: Throwable): String =
-            message(context, HostError.code(e), e.message, if (e is RemoteException) R.string.err_connection else R.string.err_other)
+        fun message(context: Context, e: Throwable): String = if (e is Problem) context.getString(e.text)
+            else message(context, HostError.code(e), e.message, if (e is RemoteException) R.string.err_connection else R.string.err_other)
 
         fun message(context: Context, code: Int, text: String?, other: Int = R.string.err_other): String {
             val id = when (code) {

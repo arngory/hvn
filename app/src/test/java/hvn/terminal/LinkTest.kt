@@ -2,6 +2,7 @@ package hvn.terminal
 
 import com.google.common.truth.Truth.assertThat
 import java.util.ArrayDeque
+import java.util.Locale
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -54,6 +55,45 @@ class LinkTest {
         assertThat(shown).containsExactly("a", "b").inOrder()
     }
 
+    /** Команда ждёт списка, прочитанного после неё: чтение, начатое раньше, могло увидеть машину прежней. */
+    @Test fun commandWaitsForAReadThatBeganAfterIt() {
+        lateinit var r: Refresher<String>
+        var reads = 0
+        r = Refresher(back, ui, {
+            val seen = state
+            if (reads++ == 0) {
+                state = "b"
+                r.request { shown += "done" }
+            }
+            seen
+        }) { shown += it.getOrThrow() }
+        r.request()
+        back.all()
+        ui.all()
+        assertThat(shown).containsExactly("a", "done", "b").inOrder()
+    }
+
+    @Test fun commandsOfOneReadAllHearOfIt() {
+        refresher.request()
+        refresher.request { shown += "1" }
+        refresher.request { shown += "2" }
+        back.all()
+        ui.all()
+        assertThat(shown).containsExactly("1", "2", "a").inOrder()
+        refresher.request()
+        back.all()
+        ui.all()
+        assertThat(shown).containsExactly("1", "2", "a", "a").inOrder()
+    }
+
+    @Test fun commandHearsOfAFailedReadToo() {
+        val r = Refresher<String>(back, ui, { throw RuntimeException("x") }) { shown += "!" + it.exceptionOrNull()!!.message }
+        r.request { shown += "done" }
+        back.all()
+        ui.all()
+        assertThat(shown).containsExactly("done", "!x").inOrder()
+    }
+
     @Test fun failedReadIsShownAndTheNextOneWorks() {
         val r = Refresher<String>(back, ui, { if (state == "a") throw RuntimeException("x") else state }) {
             shown += it.fold({ v -> v }, { e -> "!" + e.message })
@@ -72,7 +112,7 @@ class LinkTest {
         back.all()
         refresher.close()
         ui.all()
-        refresher.request()
+        refresher.request { shown += "done" }
         back.all()
         ui.all()
         assertThat(shown).isEmpty()
@@ -175,30 +215,6 @@ class LinkTest {
         }
     }
 
-    // ---- долгая команда ----
-
-    @Test fun resultWaitsForTheNextScreen() {
-        val p = Pending<String>()
-        val got = ArrayList<String>()
-        p.attach { got += "1" + it.getOrThrow() }
-        p.detach()
-        p.finish(Result.success("x"))
-        assertThat(got).isEmpty()
-        p.attach { got += "2" + it.getOrThrow() }
-        assertThat(got).containsExactly("2x")
-        p.detach()
-        p.attach { got += "3" + it.getOrThrow() }
-        assertThat(got).containsExactly("2x")
-    }
-
-    @Test fun resultComesAtOnceIfTheScreenIsThere() {
-        val p = Pending<String>()
-        val got = ArrayList<String>()
-        p.attach { got += it.getOrThrow() }
-        p.finish(Result.success("x"))
-        assertThat(got).containsExactly("x")
-    }
-
     // ---- размеры ----
 
     @Test fun fileNames() {
@@ -206,12 +222,20 @@ class LinkTest {
             .containsExactly("Debian 13", "a_b_c_d_", "_x", "disk", "disk", "я".repeat(100)).inOrder()
     }
 
-    @Test fun sizes() {
-        assertThat(listOf(0L, 1023, 1024, 1536, 700_000_000, 16L shl 30).map { Sizes.text(it) })
-            .containsExactly("0 B", "1023 B", "1 KiB", "1.5 KiB", "667.6 MiB", "16 GiB").inOrder()
+    @Test fun percents() {
         assertThat(Sizes.percent(0, 0)).isEqualTo(0)
         assertThat(Sizes.percent(1, 3)).isEqualTo(33)
         assertThat(Sizes.percent(5, 3)).isEqualTo(100)
         assertThat(Sizes.percent(1L shl 60, 1L shl 60)).isEqualTo(100)
+    }
+
+    @Test fun numbersAndUnits() {
+        assertThat(listOf(0L, 1023, 1024, 700_000_000, 16L shl 30, 1L shl 40, Long.MAX_VALUE).map(Sizes::unit))
+            .containsExactly(0, 0, 1, 2, 3, 4, 4).inOrder()
+        val ru = Locale.forLanguageTag("ru")
+        val gib = 1L shl 30
+        assertThat(listOf(32 * gib, 46 * gib / 5, 2 * gib / 5, 99 * gib / 10, 249 * gib / 25, 14 * gib + gib / 3, 0).map { Sizes.number(it, 3, ru) })
+            .containsExactly("32", "9,2", "0,4", "9,9", "10", "14", "0").inOrder()
+        assertThat(Sizes.number(46 * gib / 5, 3, Locale.US)).isEqualTo("9.2")
     }
 }

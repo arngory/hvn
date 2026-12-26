@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<menu xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:id="@+id/paste" android:title="@android:string/paste" android:showAsAction="ifRoom|withText" />
-    <item android:id="@+id/copy" android:title="@string/copy_all" android:showAsAction="never" />
-    <item android:id="@+id/send_size" android:title="@string/send_size" android:showAsAction="never" />
-</menu>

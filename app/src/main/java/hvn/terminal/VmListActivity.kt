@@ -1,98 +1,155 @@
 package hvn.terminal
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
-import android.view.ViewGroup
-import android.widget.BaseAdapter
-import android.widget.Button
-import android.widget.ListView
-import android.widget.TextView
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.WindowInsets
+import android.widget.LinearLayout
 import app.hvn.terminal.R
+import hvn.api.VmCreateParams
 import hvn.api.VmInfo
 
-class VmListActivity : HostActivity() {
-    private lateinit var list: ListView
-    private lateinit var message: TextView
-    private lateinit var fix: Button
-    private var vms = emptyList<VmInfo>()
-    private val progress = HashMap<String, Int>()
+/** Первая страница. На широком окне рядом с машинами — страница выбранной. */
+class VmListActivity : MachineActivity(), MainPage.Events {
+    private lateinit var kit: Kit
+    private lateinit var alone: MainPage
+    private lateinit var rail: MainPage
+    private lateinit var machine: MachinePage
+    private lateinit var pair: View
+    private lateinit var watch: OrdersWatch
+    private var chosen: String? = null
+    private var shown: View? = null
 
-    private val adapter = object : BaseAdapter() {
-        override fun getCount() = vms.size
-        override fun getItem(i: Int) = vms[i]
-        override fun getItemId(i: Int) = i.toLong()
-        override fun getView(i: Int, old: View?, parent: ViewGroup): View {
-            val row = old ?: layoutInflater.inflate(android.R.layout.simple_list_item_2, parent, false)
-            val vm = vms[i]
-            row.findViewById<TextView>(android.R.id.text1).text = vm.name
-            val state = vm.stateText(this@VmListActivity)
-            row.findViewById<TextView>(android.R.id.text2).text = when (val percent = progress[vm.vmId]) {
-                null -> getString(R.string.row, state, vm.memoryMib, Sizes.text(vm.diskSizeBytes))
-                else -> getString(R.string.row_progress, state, percent)
-            }
-            return row
-        }
-    }
+    /** Заказы, как они нарисованы: ход скачивания новой страницы не требует. */
+    private var orders = emptyList<Order>()
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
-        show(R.layout.list)
-        list = findViewById(R.id.list)
-        message = findViewById(R.id.message)
-        fix = findViewById(R.id.fix)
-        list.adapter = adapter
-        list.setOnItemClickListener { _, _, i, _ ->
-            startActivity(Intent(this, VmActivity::class.java).putExtra(EXTRA_VM, vms[i].vmId))
+        chosen = saved?.getString(CHOSEN)
+        kit = Kit(this)
+        alone = MainPage(kit, this)
+        rail = MainPage(kit, this, rail = true)
+        machine = MachinePage(kit, this, wide = true, back = null)
+        pair = LinearLayout(this).apply {
+            addView(rail.page.root, LinearLayout.LayoutParams(kit.dp(320), MATCH_PARENT))
+            addView(machine.page.root, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+            setOnApplyWindowInsetsListener { _, insets ->           // вырез камеры и панели сбоку — только той странице, что у края
+                val side = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                rail.page.root.dispatchApplyWindowInsets(insets.inset(0, 0, side.right, 0))
+                machine.page.root.dispatchApplyWindowInsets(insets.inset(side.left, 0, 0, 0))
+                WindowInsets.CONSUMED
+            }
         }
-        tell(getString(R.string.connecting), null)
+        watch = OrdersWatch(FetchJob.orders(this), mainExecutor, ::ordersChanged)
+        put(alone.page.root)
+        alone.message(getString(R.string.connecting), null)
     }
 
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.list, menu)
-        return true
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString(CHOSEN, chosen)
     }
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId != R.id.create) return super.onOptionsItemSelected(item)
-        startActivity(Intent(this, EditActivity::class.java))
-        return true
+    override fun onStart() {
+        super.onStart()
+        watch.start()
+        FetchJob.resume(this)
     }
 
-    override fun onVms(vms: Result<List<VmInfo>>) {
-        this.vms = vms.getOrDefault(emptyList())
-        progress.keys.retainAll(this.vms.filter { it.state == VmInfo.STATE_IMPORTING || it.state == VmInfo.STATE_COPYING }
-            .map { it.vmId }.toSet())
-        adapter.notifyDataSetChanged()
-        val error = vms.exceptionOrNull()
-        when {
-            error != null -> tell(HostClient.message(this, error), null)
-            this.vms.isEmpty() -> tell(getString(R.string.empty), getString(R.string.create) to {
-                startActivity(Intent(this, EditActivity::class.java))
-            })
-            else -> tell(null, null)
-        }
+    override fun onStop() {
+        watch.stop()
+        super.onStop()
     }
 
-    override fun onImportProgress(vmId: String, copied: Long, total: Long) {
-        val percent = Sizes.percent(copied, total)
-        if (progress.put(vmId, percent) != percent) adapter.notifyDataSetChanged()
+    private fun put(view: View) {
+        if (shown === view) return
+        shown = view
+        setContentView(view)
+    }
+
+    private fun wide() = resources.configuration.run { screenWidthDp >= 840 && smallestScreenWidthDp >= 600 }
+
+    override fun onConfigurationChanged(config: Configuration) {
+        super.onConfigurationChanged(config)
+        redraw()
     }
 
     override fun onUnavailable(text: String, fix: Pair<String, () -> Unit>?) {
-        vms = emptyList()
-        adapter.notifyDataSetChanged()
-        tell(text, fix)
+        put(alone.page.root)
+        alone.message(text, fix)
     }
 
-    private fun tell(text: String?, action: Pair<String, () -> Unit>?) {
-        list.visibility = if (text == null) View.VISIBLE else View.GONE
-        message.visibility = if (text == null) View.GONE else View.VISIBLE
-        message.text = text
-        fix.visibility = if (action == null) View.GONE else View.VISIBLE
-        fix.text = action?.first
-        fix.setOnClickListener { action?.second?.invoke() }
+    override fun render() {
+        orders = FetchJob.orders(this).all()
+        val state = MainPage.State(vms, orders, details.used, details.free, version >= 2, { Machines.os(this, it.vmId, it.name) }, { details.frames[it.vmId] })
+        if (!wide() || vms.isEmpty()) {
+            put(alone.page.root)
+            alone.show(state)
+        } else {
+            val vm = vms.find { it.vmId == chosen } ?: vms.first()
+            chosen = vm.vmId
+            put(pair)
+            rail.show(state, chosen)
+            machine.show(state(vm))
+        }
+        onTick()
+    }
+
+    override fun onTick() = vms.forEach { onCopied(it) }
+
+    override fun onCopied(vm: VmInfo) {
+        alone.live(vm, copied[vm.vmId])
+        rail.live(vm, copied[vm.vmId])
+        if (vm.vmId == chosen) machine.live(vm, copied[vm.vmId])
+    }
+
+    private fun ordersChanged() {
+        val now = FetchJob.orders(this).all()
+        fun fixed(orders: List<Order>) = orders.map { Triple(it.id, it.error, it.vmId) }
+        if (fixed(now) != fixed(orders)) redraw() else now.forEach {
+            alone.live(it)
+            rail.live(it)
+        }
+    }
+
+    // ---- что нажали ----
+
+    override fun open(vmId: String) {
+        if (!wide()) return super.open(vmId)
+        chosen = vmId
+        redraw()
+    }
+
+    override fun toMachine(vmId: String) = open(vmId)
+
+    override fun openOrder(order: Order) = leave { startActivity(OrderActivity.intent(this, order.id)) }
+
+    override fun cancelOrder(order: Order) = FetchJob.cancel(this, order.id)
+
+    override fun create(ownFile: Boolean) = leave { startActivity(Intent(this, NewActivity::class.java).putExtra(NewActivity.EXTRA_OWN_FILE, ownFile)) }
+
+    override fun install(desktop: Boolean) {
+        val release = Release.DEBIAN
+        val stand = if (!desktop) VmCreateParams.DESKTOP_NONE else NewActivity.desktopFor(this)
+        // Второе нажатие было бы второй машиной.
+        leave { OrderActivity.begin(this, NewActivity.freshPlan(this, release.os.title, release.os, stand, vms, version), release) }
+    }
+
+    override fun about() {
+        kit.sheet {
+            kit.run {
+                title(getString(R.string.app_name))
+                val app = packageManager.getPackageInfo(packageName, 0).versionName
+                body.addView(row(getString(R.string.version_app), app))
+                if (version > 0) body.addView(row(getString(R.string.version_service), version.toString()))
+                body.addView(note(getString(R.string.about_note)))
+            }
+        }
+    }
+
+    private companion object {
+        const val CHOSEN = "chosen"
     }
 }
