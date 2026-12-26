@@ -246,6 +246,38 @@ class FetchTest {
         assertThat(download().readBytes()).isEqualTo(image)
     }
 
+    /** Длину называет зеркало: огромное число не должно переполниться и сойти за маленькое. */
+    @Test
+    fun absurdLengthDoesNotFit() {
+        for (part in listOf(1, 2, 4, 5)) {
+            site.length = { if (it == image.size.toLong()) Long.MAX_VALUE / part else it }
+            assertThat(failure()).isEqualTo(Kind.SPACE)
+            assertThat(seen).isEmpty()
+        }
+    }
+
+    @Test
+    fun absurdRestDoesNotFit() {
+        site.breaksAfter = 120_000
+        failure()
+        site.breaksAfter = Int.MAX_VALUE
+        seen.clear()
+        for (part in listOf(1, 2, 4, 5)) {
+            site.length = { if (it == image.size - 120_000L) Long.MAX_VALUE / part else it }
+            assertThat(failure()).isEqualTo(Kind.SPACE)
+            assertThat(seen).isEmpty()
+        }
+    }
+
+    /** Место посчитано по обещанной длине, поэтому лишнего не пишем, а начатое уже не образ. */
+    @Test
+    fun answerLongerThanPromisedStops() {
+        site.length = { if (it == image.size.toLong()) 50_000 else it }
+        assertThat(failure()).isEqualTo(Kind.SITE)
+        assertThat(seen.last()).isEqualTo(50_000L to 50_000L)
+        assertThat(files()).isEmpty()
+    }
+
     /** Место кончилось посреди скачивания: его занял кто-то ещё. */
     @Test
     fun diskThatCannotBeWrittenIsFull() {
@@ -285,6 +317,17 @@ class FetchTest {
     fun unknownLengthIsRefused() {
         site.length = { if (it == image.size.toLong()) -1 else it }
         assertThat(failure()).isEqualTo(Kind.SITE)
+    }
+
+    /** Другое зеркало длину назовёт, и начатое пригодится. */
+    @Test
+    fun unknownRestKeepsTheStartedFile() {
+        site.breaksAfter = 120_000
+        failure()
+        site.breaksAfter = Int.MAX_VALUE
+        site.length = { if (it == image.size - 120_000L) -1 else it }
+        assertThat(failure()).isEqualTo(Kind.SITE)
+        assertThat(File(folder.root, files().single()).length()).isEqualTo(120_000)
     }
 
     @Test

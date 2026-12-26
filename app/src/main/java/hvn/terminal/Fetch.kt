@@ -70,8 +70,12 @@ class Fetch(private val http: Http, private val dir: File, private val freeSpace
                 else -> refused(url, reply.code)
             }
             if (reply.length < 1) site("$url: unknown length")
+            // Длину называет зеркало: вычитать и делить, иначе огромное число переполнится и сойдёт за маленькое.
+            val room = freeSpace() + have - start
+            if (reply.length > room || start + reply.length > (room - RESERVE - reply.length) / COPIES) {
+                throw FetchException(FetchException.Kind.SPACE, "$start + ${reply.length}")
+            }
             val total = start + reply.length
-            if (reply.length + total * COPIES + RESERVE > freeSpace() + have - start) throw FetchException(FetchException.Kind.SPACE, "$total")
             disk { FileOutputStream(file, start > 0) }.use { out ->
                 val buffer = ByteArray(1 shl 16)
                 var done = start
@@ -79,6 +83,11 @@ class Fetch(private val http: Http, private val dir: File, private val freeSpace
                     if (cancelled()) throw FetchException(FetchException.Kind.CANCELLED, url)
                     val n = network { reply.body.read(buffer) }
                     if (n < 0) break
+                    // Место посчитано по обещанной длине. Начатое длиннее образа, докачивать его незачем.
+                    if (n > total - done) {
+                        file.delete()
+                        site("$url is longer than $total")
+                    }
                     disk { out.write(buffer, 0, n) }
                     done += n
                     progress(done, total)

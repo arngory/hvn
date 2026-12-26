@@ -137,7 +137,7 @@ class ConsoleSessionTest {
         s.type("GET\r\n".toByteArray())
         wire.guest("one\ntwo")
         eventually { s.text() == "GET\none\ntwo" }
-        assertThat(wire.typed()).isEqualTo("GET\r\n")
+        eventually { wire.typed() == "GET\r\n" }                    // эхо появляется сразу, а пишет гостю другой поток
         s.close()
         assertEnded(wire)
     }
